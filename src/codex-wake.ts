@@ -3,9 +3,12 @@ import type { ZulipMessage } from './zulip.js';
 import type { Notifier } from './notifier.js';
 import { QUEUE_FAILURE } from './codex.js';
 
+/** Engines whose hands are woken by the spawner (no MCPL push channel). */
+export type WakeEngine = 'codex' | 'agy';
+
 /** Flags must be fetched as the HAND: spawner flags describe the spawner. */
-export function addressed(e: BotEntry, m: ZulipMessage): boolean {
-  return e.engine === 'codex' && e.status === 'alive' && m.type === 'stream' &&
+export function addressed(e: BotEntry, m: ZulipMessage, engine: WakeEngine = 'codex'): boolean {
+  return e.engine === engine && e.status === 'alive' && m.type === 'stream' &&
     m.stream_id === e.streamId && m.subject.toLowerCase() === e.topic.toLowerCase() &&
     m.sender_id !== e.botUserId && Boolean(m.flags?.includes('mentioned'));
 }
@@ -32,11 +35,18 @@ export class CodexWake {
     private asHand: (e: BotEntry, id: number) => Promise<ZulipMessage | undefined>,
     private queue: (e: BotEntry, text: string) => Promise<void>,
     private delay = () => new Promise<void>((r) => setTimeout(r, 1000)),
-    private now = Date.now) {}
+    private now = Date.now,
+    /** Same predicate, queue and notices for agy hands (one instance per engine). */
+    private engine: WakeEngine = 'codex',
+    private failure = QUEUE_FAILURE) {}
+
+  private get tag(): string {
+    return `[${this.engine} wake]`;
+  }
 
   onMessage(m: ZulipMessage): void {
     for (const e of [...this.registry.alive(), ...(this.registry.provisioning?.() ?? [])]) {
-      if (e.engine !== 'codex' || m.type !== 'stream' || m.stream_id !== e.streamId ||
+      if (e.engine !== this.engine || m.type !== 'stream' || m.stream_id !== e.streamId ||
           m.subject.toLowerCase() !== e.topic.toLowerCase() || m.sender_id === e.botUserId) continue;
       if (e.status === 'provisioning' && !this.startup.has(e)) {
         let resolve!: () => void;
@@ -53,7 +63,7 @@ export class CodexWake {
       // unknown here: overload and lookup failures must never post to chat.
       if (candidates.length >= MAX_PENDING) {
         candidates.shift();
-        console.warn('[codex wake] addressing intake full; dropped oldest candidate');
+        console.warn(`${this.tag} addressing intake full; dropped oldest candidate`);
       }
       candidates.push(m.id);
       if (!this.checks.has(e)) {
@@ -65,9 +75,9 @@ export class CodexWake {
               if (id <= (e.codexCatchupThrough ?? 0)) continue;
               try {
                 const own = await this.asHand(e, id);
-                if (own && addressed(e, own)) await this.admit(e, own);
+                if (own && addressed(e, own, this.engine)) await this.admit(e, own);
               } catch (err) {
-                console.error('[codex wake] addressing lookup failed', err);
+                console.error(`${this.tag} addressing lookup failed`, err);
               }
             }
           } finally {
@@ -89,11 +99,11 @@ export class CodexWake {
     this.pending.set(e, (this.pending.get(e) ?? 0) + 1);
     const next = (this.tails.get(e) ?? Promise.resolve()).then(async () => {
       if (e.status !== 'alive') return;
-      if (!e.sessionId) throw new Error('missing Codex session id');
+      if (!e.sessionId) throw new Error(`missing ${this.engine === 'codex' ? 'Codex' : 'agy'} session id`);
       await this.queue(e, `From ${own.sender_full_name} in #${e.streamName} > ${own.subject}:\n${own.content}`);
       await this.delay();
     }).catch(async (err) => {
-      console.error('[codex wake]', err);
+      console.error(this.tag, err);
       await this.notice(e);
       await this.delay();
     }).finally(() => {
@@ -109,8 +119,8 @@ export class CodexWake {
     if (this.notifying.has(e) || (last !== undefined && now - last < NOTICE_INTERVAL_MS)) return;
     this.lastNotice.set(e, now);
     this.notifying.add(e);
-    try { await this.notifier.postHome(e, QUEUE_FAILURE); }
-    catch (err) { console.error('[codex wake] notice failed', err); }
+    try { await this.notifier.postHome(e, this.failure); }
+    catch (err) { console.error(`${this.tag} notice failed`, err); }
     finally { this.notifying.delete(e); }
   }
 

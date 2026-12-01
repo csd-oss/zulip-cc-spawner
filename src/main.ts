@@ -1,5 +1,6 @@
 import { CodexWake } from './codex-wake.js';
 import { queueCodex } from './codex.js';
+import { AGY_FAILURE, AgyRuntime } from './agy.js';
 /**
  * zulip-cc-spawner daemon — spawns, tracks and reaps Claude Code hands on
  * command from Zulip. See README.md and docs/PLAN.md.
@@ -82,10 +83,15 @@ async function main(): Promise<void> {
   );
   // Asked as the hand's own bot: covers every stream it posted in.
   const lastPost = (e: { botEmail: string }) => provisioner.lastPostOf(e.botEmail, (c) => new ZulipClient(c));
-  const reaper = new Reaper(registry, tmux, notifier, config, lastPost);
+  const agy = new AgyRuntime({ cfg: config, registry, notifier });
+  const reaper = new Reaper(registry, tmux, notifier, config, lastPost, agy);
   const codexWake = new CodexWake(registry, notifier,
     (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),
     (e, text) => queueCodex(host, config, e.sessionId, text));
+  // agy hands: same addressing predicate and queue bound; a wake is one ACP turn.
+  const agyWake = new CodexWake(registry, notifier,
+    (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),
+    (e, text) => agy.prompt(e, text), undefined, undefined, 'agy', AGY_FAILURE);
   const actions = new SpawnerActions({
     config,
     registry,
@@ -98,6 +104,8 @@ async function main(): Promise<void> {
     groupCheck: new GroupChecker(spawnerClient).check,
     realm: spawnerClient.site,
     codexWake,
+    agy,
+    agyWake,
     codexBoundary: async (e) => {
       const messages = await spawnerClient.messages([
         { operator: 'stream', operand: e.streamId }, { operator: 'topic', operand: e.topic },
@@ -106,7 +114,7 @@ async function main(): Promise<void> {
     },
   });
   control = new ZulipControl(spawnerClient, actions, notifier, config, new ControlState(STATE_PATH),
-    codexWake);
+    { onMessage: (m) => { codexWake.onMessage(m); agyWake.onMessage(m); } });
 
   await actions.enqueue(() => reaper.reconcile());
   await control.start();
@@ -121,8 +129,11 @@ async function main(): Promise<void> {
     for (const t of timers) clearInterval(t);
     control?.stop();
     registry.save();
-    release();
-    process.exit(0);
+    // agy children belong to this process; they are restored (session/load) on the next start.
+    void agy.shutdown().finally(() => {
+      release();
+      process.exit(0);
+    });
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));

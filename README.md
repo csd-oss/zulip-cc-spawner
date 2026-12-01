@@ -247,8 +247,11 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
 ## Models and effort
 
 `models` (or `help models`) lists aliases → full model ids, CLI, allowed efforts,
-and default behaviour. `gpt-*` selects Codex; other ids select Claude. Override
-with `engine=codex|claude`. Codex hands are named `[cx-<model>] <name>`.
+and default behaviour. `gpt-*` selects Codex, `gemini-*` and the agy short
+names `neon-4`, `carbon-4`, `hydrogen-4` select agy (Antigravity, see
+[agy hands](#agy-hands-antigravity-over-acp)); other ids select Claude. Override
+with `engine=codex|claude|agy`. Codex hands are named `[cx-<model>] <name>`, agy
+hands `[ag-<model>/<effort>] <name>`.
 
 Thin-portal rule: pass through what the CLI accepts or rejects loudly; refuse only to prevent a silent downgrade, never impose guessed limits.
 
@@ -506,6 +509,148 @@ No new sandbox is installed. Bubblewrap was not on PATH in this implementation
 environment; host availability must be checked by the operator.
 
 Codex spawn/revive snapshots an inclusive home-topic message-ID boundary: catch-up may answer only still-unanswered mentions at or below it; newer mentions are delivered only by the spawner queue, buffered until startup completes. Earlier conversation requests are not re-admitted from backscroll; Claude catch-up is unchanged.
+
+## agy hands (Antigravity over ACP)
+
+`spawn neon-4 effort=high name=scout` (or `spawn gemini-4-neon-high …`; any
+`gemini-*` id or agy short name, or `engine=agy`) starts an agy hand: display
+name `[ag-<model>/<effort>] <name>` (here `[ag-neon-4/h] scout`), short name `ag-<name>`
+(bot email, workdir and the registry's `tmuxSession` key — there is **no tmux
+session**). The spawner itself owns one `agy acp` child per hand and talks
+[ACP](https://agentclientprotocol.com) (JSON-RPC over stdio) to it:
+
+1. `agy --version` is logged at every hand (re)start (agy auto-updates).
+2. `initialize` → `session/new {cwd: <hand workdir>, mcpServers: [zulip]}`.
+   The Zulip MCP server is passed **per session**, with exactly the
+   command/args/env a Codex hand gets (`MCPL_ENABLED=false`, `HOME=agentsHome`);
+   nothing is added to agy's own config (`agy mcp add` is not used).
+3. The requested family + effort is resolved to one exact id from the
+   `availableModels` agy returns (see [agy model and effort](#agy-model-and-effort)),
+   then `session/set_model {sessionId, modelId}` when that id is not the
+   session's current model. A model or effort agy does not list fails the
+   spawn and names what it offers.
+   The same holds after `session/load`: a hand only takes prompts once its
+   model is confirmed (reported as current, or `session/set_model`
+   succeeded). Otherwise an automatic restore marks it **degraded** with that
+   reason, and a manual revival is refused before the seed; either way the
+   session id is kept for a retry.
+4. The seed (the same catch-up-boundary prompt Codex hands get) is the first
+   `session/prompt`; its `session/update` stream (message chunks, tool calls,
+   usage) is kept in memory for `peek`.
+
+Config keys:
+
+| key | default | meaning |
+| --- | --- | --- |
+| `agyBin` | `agy` | the agy executable, as the agents user sees it |
+| `agyHome` | unset | HOME (and `XDG_CONFIG/DATA/STATE/CACHE_HOME` under it) that agy — and only agy — runs with. Its login lives here. Must be an absolute path **outside `agentsHome`**: compared component by component, both as written and with symlinks resolved (a symlink, or a missing path under a symlinked parent, that lands inside `agentsHome` is refused; so is e.g. `<agentsHome>/..agy`). Checked at startup and again at every agy launch; if the spawner user cannot resolve the path (e.g. a non-traversable parent) the launch is refused rather than guessed. It must be readable/writable by the agents user. Unset ⇒ agy spawns fail with a clear message. Log agy in once as the agents user with `HOME=<agyHome>`; never copy the login into the hands' HOME. |
+| `agyPermission` | `allow` | `allow` (YOLO, like codex/claude hands): agy is launched as `agy acp --dangerously-skip-permissions` (agy: "Auto-approve all tool permission requests"), and any `session/request_permission` agy still sends is answered with its `allow_once` option. `deny`: launched **without** the flag; requests are answered `reject_once`. Only that `*_once` option is ever chosen (never `allow_always`/`reject_always`), and only if it has an `optionId`; otherwise the request is answered `cancelled`. Every request and answer is logged (`[agy] … permission request`) and shown in `peek`. |
+| `agyTurnIdleMs` | `600000` (10 min) | per-turn idle-progress timeout: no ACP event (`session/update` or an agent request) for this long ⇒ `session/cancel`, and a notice in the hand's home topic. The child and its session stay up; the next mention proceeds. If agy does not end the turn within 30 s of the cancel, the spawner abandons it locally (its late reply is dropped) so the queue moves on. `0` disables. |
+| `agyTurnMaxMs` | off (`0`/unset) | optional hard cap on one turn, regardless of progress; same handling as the idle timeout. |
+
+The child runs as `agentsUser` (`sudo -n -H -u`, like every hand process), with
+cwd = the hand's workdir, after sourcing `agentsEnvFile` (as Codex does), then
+`env HOME=<agyHome> XDG_…=… <agyBin> acp --disable-telemetry [--dangerously-skip-permissions]`
+(the flag with `agyPermission: allow`, the default). The `--version` probe gets
+no flags.
+
+**Wake.** Mentions in the hand's own home topic wake it exactly like a Codex
+hand (same predicate: alive, same stream/topic, not itself, mentioned as the
+hand; same 20-deep bounded queue and rate-limited failure notice). Each wake is
+one `session/prompt`; turns are serialized per hand.
+
+**Persistence.** The agy `sessionId` is stored in the registry. When the child
+exits on its own, or the spawner restarts, a new `agy acp` is started and
+`session/load {sessionId, cwd, mcpServers}` restores the conversation. If that
+fails (or the child keeps exiting: more than 3 times in 10 minutes — prompts
+already queued are refused as soon as the budget is spent) the hand is
+marked **degraded** (`list` shows it), a notice is posted in its home topic, and
+mentions are no longer delivered — a fresh session is never silently
+substituted. `stop` then `spawn <model> name=<hand>` retries the restore; a
+revival whose `session/load` fails is refused the same way (use `delete` or a
+new name for a fresh conversation). Spawner shutdown terminates the children;
+the next start restores them.
+
+**Commands.** `stop` sends `session/cancel` for a turn in flight, then
+terminates the child (SIGTERM, SIGKILL after 5 s). Every process the spawner
+starts for a hand (the `--version` probe and `agy acp`) is owned from spawn
+until its exit is seen, including while a restore is still in progress: `stop`
+then cancels the restore, no further child is started, and no degraded notice
+follows. `stop` (and spawn-failure cleanup) only reports success once every
+exit is confirmed; otherwise the hand stays registered as running and a retry
+(or the reaper, for cleanup) signals the same processes again. `peek` shows the recent
+transcript the spawner saw over ACP (not a terminal). `model <hand> [<model>] [effort=…]`
+switches live through `session/set_model`; `model <hand>` lists agy's
+`availableModels` and the exact id the hand is on. `press` and `show` do not apply (no terminal, no dialogs);
+`list`, `rename`, `delete` and the reaper work as for other hands.
+
+### agy model and effort
+
+agy encodes effort in its model ids: agy 1.5.21 lists
+`gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-carbon-{low,medium,high}`,
+`gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-pro-orchestrator[-neon|-argon]`
+(no effort variants), `claude-opus-5-5-{low,medium,high}` and
+`claude-sonnet-5-5-{low,medium,high}`; its default is `gemini-4-neon-high`.
+
+- A hand stores the **family** (`gemini-4-neon`) and the **effort**, like a
+  Claude hand: `effort=low|medium|high|xhigh` on `spawn` and `model`, kept
+  across revivals, `effort=default` clears it. A full id is split on the way in:
+  `spawn gemini-4-neon-high` = `spawn gemini-4-neon effort=high` (a different
+  `effort=` next to it is refused).
+- At launch and on `model`, family + effort resolve to one id from the
+  session's own `availableModels` (`neon-4` + `high` → `gemini-4-neon-high`). An
+  effort the family does not offer is an explicit error listing the valid ones
+  (`gemini-4-carbon` efforts: low, medium, high, default).
+- `default` = agy's default for the family: agy's default model when it is of
+  that family; else the bare family id if listed (`gemini-pro-orchestrator`);
+  else the family's variant at the effort of agy's default (`carbon-4` →
+  `gemini-4-carbon-high`). agy's default is read from `session/new`; a hand only
+  ever restored (spawner restart) uses its session's current model instead.
+- `model <hand> effort=<e>` keeps the family; `model <hand> <model>` keeps the
+  stored effort (an error if the new family lacks it — add `effort=`).
+- The display name shows model and effort (`[ag-neon-4/h] scout`,
+  `[ag-carbon-4/d] scout` for default); the spawn/model replies and `peek` show
+  the exact agy id.
+- **Short names**: `neon-4`, `carbon-4`, `hydrogen-4` (optionally
+  `-<effort>`) → `gemini-4-<name>`. Further `gemini-<major>-<name>` families
+  that a live session lists are learned at runtime (e.g. a future
+  `argon-5`); Claude family names and `gpt` are never treated as agy names, so
+  `gpt-*` stays Codex and `opus-5-5`/`sonnet-5`/… stay Claude.
+- **agy's `claude-*` ids** are reachable only through agy explicitly:
+  `spawn opus-5-5 engine=agy effort=high` (or `spawn claude-opus-5-5-high
+  engine=agy`) runs agy on `claude-opus-5-5-high`; without `engine=agy` those
+  names start a Claude Code hand. On a running agy hand,
+  `model <hand> opus-5-5 effort=high` switches to it because agy lists it.
+- `session/set_model {sessionId, modelId: "gemini-4-neon-low"}` was verified
+  live against agy 1.5.21 (returns `{}`, the next prompt works). agy's
+  `configOptions` `model` select (family ids) and `session/set_config_option`
+  are not used.
+
+### agy limits
+
+- **Modes**: `session/set_mode` is not called (agy offers `default`,
+  `accept-edits`, `plan`). Permissions come from the launch flag
+  (`agyPermission`), with the request handler as the fallback.
+- **Transport.** Each child's stdio is contained: non-JSON output and valid
+  JSON that is not a JSON-RPC object are logged and skipped; a reply with the
+  wrong `jsonrpc`, or with neither (or both) `result` and `error`, fails that
+  request (a `null` result is a valid empty one). A stdin/stdout error, a
+  stdout line over 16 MiB, or more than 4 MiB waiting for agy to read its
+  stdin (writes honor backpressure) closes the connection: outstanding
+  requests fail and the child is terminated, which then counts as an exit
+  (restore, budget). A turn on a healthy connection is bounded by
+  `agyTurnIdleMs` (no progress) and, if set, `agyTurnMaxMs`; after the cancel
+  grace a turn agy never ends is abandoned locally — agy may then still be
+  busy with it when the next prompt arrives (it is sent anyway).
+- The transcript shown by `peek` is in memory only: it starts empty after a
+  spawner restart (the restored conversation itself is agy's).
+- A degraded hand stays alive in the registry (it holds its name and a
+  capacity slot) until someone stops it; the reaper still reaps it when idle.
+- agy and its tools run as the agents user, so a hand can read `agyHome`
+  (the login) just as Codex hands can read `~/.codex`. `agyHome` keeps the login
+  out of the hands' HOME, not out of reach.
+- Legacy registry entries without an `engine` field whose model is `gemini-*`
+  would now be inferred as agy.
 
 ## Control configuration and upgrade notes
 

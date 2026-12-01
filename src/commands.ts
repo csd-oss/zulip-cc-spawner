@@ -17,7 +17,7 @@
  *   help
  */
 export type Command =
-  | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' }
+  | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' | 'agy' }
   | { kind: 'model'; target: string; model?: string; effort?: string }
   | { kind: 'rename'; target: string; friendly: string }
   | { kind: 'models' }
@@ -54,7 +54,7 @@ const NO_MAX_RE = /opus-4(?:-[015])?(?:-\d{8})?(?![-.]?\d)/i;
 // No effort parameter at all: 3.x, Sonnet 4.0/4.5, Haiku 3.x/4.5.
 const NO_EFFORT_RE = /claude-3-|haiku-[34]|sonnet-4(?:-[05])?(?:-\d{8})?(?![-.]?\d)/i;
 
-type Engine = 'claude' | 'codex';
+type Engine = 'claude' | 'codex' | 'agy';
 interface ModelCapability {
   label: string;
   engine: Engine;
@@ -64,6 +64,47 @@ interface ModelCapability {
   upstreamMax?: string;
 }
 const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/** Effort suffixes agy puts on its model ids (`gemini-4-neon-high`); which
+ *  ones a family really offers is read from the session's availableModels. */
+export const AGY_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh'];
+const AGY_EFFORT_SUFFIX_RE = new RegExp(`^(.+)-(${AGY_EFFORTS.join('|')})$`);
+
+/** `gemini-4-neon-high` → family `gemini-4-neon` + effort `high`; an id
+ *  without an effort suffix is a family of its own (`gemini-pro-orchestrator`). */
+export function splitAgyModel(id: string): { family: string; effort?: string } {
+  const m = id.match(AGY_EFFORT_SUFFIX_RE);
+  return m ? { family: m[1], effort: m[2] } : { family: id };
+}
+
+// agy short names: `<name>-<major>[-<effort>]` → `gemini-<major>-<name>[-<effort>]`.
+// Seeded with the families agy 1.5.21 lists; every `gemini-<major>-<name>` id a
+// live session reports is learned too (see learnAgyModels). Claude family
+// names and `gpt` are never agy short names.
+const AGY_SHORT_FAMILIES = new Set(['neon', 'carbon', 'hydrogen']);
+const NOT_AGY_SHORT = new Set(['fable', 'opus', 'sonnet', 'haiku', 'claude', 'gpt', 'gemini', 'best', 'opusplan']);
+const AGY_SHORT_RE = new RegExp(`^([a-z]+)-(\\d+)(?:-(${AGY_EFFORTS.join('|')}))?$`, 'i');
+const AGY_GEMINI_RE = /^gemini-(\d+)-([a-z]+)$/;
+
+/** Learn short-name families from a live session's availableModels. */
+export function learnAgyModels(ids: readonly string[]): void {
+  for (const id of ids) {
+    const m = splitAgyModel(id).family.match(AGY_GEMINI_RE);
+    if (m && !NOT_AGY_SHORT.has(m[2])) AGY_SHORT_FAMILIES.add(m[2]);
+  }
+}
+
+/** `neon-4` → `gemini-4-neon`, `neon-4-low` → `gemini-4-neon-low`; else undefined. */
+export function resolveAgyShortName(model: string): string | undefined {
+  const m = model.match(AGY_SHORT_RE);
+  if (!m) return undefined;
+  const name = m[1].toLowerCase();
+  if (NOT_AGY_SHORT.has(name) || !AGY_SHORT_FAMILIES.has(name)) return undefined;
+  return `gemini-${m[2]}-${name}${m[3] ? `-${m[3].toLowerCase()}` : ''}`;
+}
+
+export function agyShortFamilies(): string[] {
+  return [...AGY_SHORT_FAMILIES];
+}
 
 /** Ordered, first match per engine. Preserve the existing Claude pattern rules. */
 export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
@@ -80,6 +121,10 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
   // Never enforce a ceiling, listed or not (including explicit engine=codex).
   { label: 'Other gpt-* / other ids with engine=codex', engine: 'codex',
     matches: () => true, efforts: CODEX_EFFORTS },
+  // agy encodes effort in the model id (gemini-4-neon-high); `effort=` picks
+  // that id from the family the session offers (see agy.ts resolveAgyModel).
+  { label: 'gemini-* / neon-4, carbon-4, hydrogen-4 (agy; family + effort → agy model id, e.g. neon-4 effort=high → gemini-4-neon-high; efforts per family as agy lists them)', engine: 'agy',
+    matches: () => true, efforts: AGY_EFFORTS },
   { label: 'Claude 3.x / Haiku 3.x, 4.5 / Sonnet 4.0, 4.5',
     engine: 'claude', matches: (id) => NO_EFFORT_RE.test(id), efforts: [] },
   { label: 'Opus 4.0, 4.1, 4.5', engine: 'claude',
@@ -92,13 +137,15 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
 ];
 
 export function modelCapability(model: string, engine?: Engine): ModelCapability {
-  const selected = engine ?? (/^gpt-/i.test(model) ? 'codex' : 'claude');
+  const selected = engine ?? (/^gpt-/i.test(model) ? 'codex' : /^gemini-/i.test(model) ? 'agy' : 'claude');
   return MODEL_CAPABILITIES.find((row) => row.engine === selected && row.matches(model))!;
 }
 
 export function effortError(effort: string, model: string, engine?: Engine): string | undefined {
-  if (effort === EFFORT_DEFAULT) return undefined;
   const capability = modelCapability(model, engine);
+  if (effort === EFFORT_DEFAULT) return undefined;
+  // Which of these a family offers is checked against agy's own list at launch/switch.
+  if (capability.engine === 'agy') return capability.efforts.includes(effort) ? undefined : `effort \`${effort}\` is not an agy effort — agy efforts: ${AGY_EFFORTS.join(', ')} (as offered per model), or default.`;
   if (capability.engine === 'codex') return capability.efforts.includes(effort) ? undefined : `effort \`${effort}\` is not available on \`${model}\` — Codex efforts: ${capability.efforts.join(', ')}, or default.`;
   const valid = `${EFFORT_LEVELS.map((l) => `\`${l}\``).join(', ')}, or \`${EFFORT_DEFAULT}\``;
   if (!EFFORT_LEVELS.includes(effort)) return `effort \`${effort}\` not supported — ${valid}`;
@@ -112,8 +159,9 @@ export function effortError(effort: string, model: string, engine?: Engine): str
 
 export const USAGE = [
   'Usage (mention me):',
-  '`spawn <model> [name=<friendly-or-listed-target>] [effort=<level>] [engine=codex|claude]` — spawn a hand whose home is this stream + topic (model explicit: fable-5-2, opus-5-5, sonnet-5-5, haiku-4-5, … or a full id; Claude effort: low, medium, high, xhigh, max, ultracode — kept across revivals, `effort=default` clears it)',
-  'Codex: `gpt-*` → `codex` CLI; other ids → `claude`. Override with `engine=codex|claude`. Display names: `[cx-<model>] <name>` (Claude: `[cc-<model>] <name>`); new bot emails/tmux/workdirs use only `cx-<name>` / `cc-<name>`.',
+  '`spawn <model> [name=<friendly-or-listed-target>] [effort=<level>] [engine=codex|claude|agy]` — spawn a hand whose home is this stream + topic (model explicit: fable-5-2, opus-5-5, sonnet-5-5, haiku-4-5, … or a full id; Claude effort: low, medium, high, xhigh, max, ultracode — kept across revivals, `effort=default` clears it)',
+  'Codex: `gpt-*` → `codex` CLI; `gemini-*`, `neon-4`, `carbon-4`, `hydrogen-4` → `agy`; other ids → `claude`. Override with `engine=codex|claude` (or `engine=agy`). Display names: `[cx-<model>] <name>` (Claude: `[cc-<model>] <name>`); new bot emails/tmux/workdirs use only `cx-<name>` / `cc-<name>`.',
+  'agy (Antigravity): `gemini-*` or a short name (`neon-4`, `carbon-4`, `hydrogen-4`) → `agy acp` (or `engine=agy`, also for agy\'s `claude-*` ids). Display names `[ag-<model>/<effort>] <name>`, tmux-free; `effort=low|medium|high|xhigh|default` picks the agy model id of that family (`neon-4 effort=high` → `gemini-4-neon-high`; `default` = agy\'s default for the family); `peek` shows its recent ACP transcript, `press`/`show` do not apply.',
   `Codex efforts: ${[...new Set(MODEL_CAPABILITIES.filter((r) => r.engine === 'codex').flatMap((r) => r.efforts))].join(', ')} (passed through; model-dependent).`,
   '`model <hand> [<model>] [effort=...]` — live same-engine switch (follows creatorOnlyControls; open by default); omit model to list the live menu',
   '`rename <hand> <new-friendly-name>` — change the visible name only (follows creatorOnlyControls; open by default); old names remain aliases, including on revival',
@@ -214,6 +262,8 @@ export function modelVersionError(model: string): string | undefined {
  * Also used on stored models: legacy entries may hold the raw short name.
  */
 export function resolveModel(model: string): string {
+  const agy = resolveAgyShortName(model);
+  if (agy) return agy;
   const parsed = parseFamilyVersion(model);
   if (!parsed || 'error' in parsed) return model;
   return MODEL_ALIASES[parsed.key] ?? `claude-${parsed.key}`;
@@ -234,12 +284,14 @@ export function modelSlug(model: string): string {
   s = s.split(':').pop() ?? s;
   s = s.replace(/^.*\banthropic\./, '');
   s = s.replace(/^claude-?/, '');
+  // agy: gemini-4-neon[-high] → neon-4[-high] (the short name).
+  s = s.replace(/^gemini-(\d+)-([a-z]+)(-[a-z]+)?$/, '$2-$1$3').replace(/^gemini-/, '').replace(/orchestrator/, 'orch');
   s = s.replace(/-\d{8}$/, '');
   s = s.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return s.slice(0, 12).replace(/-+$/, '') || 'model';
 }
 
-export function buildSpawnCommand(model: string | undefined, friendly?: string, effort?: string, engine?: 'claude' | 'codex'): Command {
+export function buildSpawnCommand(model: string | undefined, friendly?: string, effort?: string, engine?: 'claude' | 'codex' | 'agy'): Command {
   // Existing/listed targets may be longer than a new friendly name. Actions
   // enforce the 24-character limit only after resolving revival candidates.
   if (friendly !== undefined && !/^(?:[A-Za-z0-9-]+|hand:[A-Za-z0-9%_.~-]+)$/i.test(friendly)) {
@@ -255,7 +307,18 @@ export function buildSpawnCommand(model: string | undefined, friendly?: string, 
   }
   const versionError = modelVersionError(model);
   if (versionError) return { kind: 'help', error: versionError };
-  const resolved = resolveModel(model);
+  let resolved = resolveModel(model);
+  if (modelCapability(resolved, engine).engine === 'agy') {
+    // agy hands store the family; the effort is shown and kept like Claude's.
+    const split = splitAgyModel(resolved);
+    if (split.effort) {
+      if (effort !== undefined && effort !== split.effort) {
+        return { kind: 'help', error: `\`${model}\` already names effort \`${split.effort}\` — drop \`effort=${effort}\`, or give the family (\`${split.family}\`) with \`effort=\`` };
+      }
+      resolved = split.family;
+      effort = split.effort;
+    }
+  }
   const error = effort === undefined ? undefined : effortError(effort, resolved, engine);
   if (error) return { kind: 'help', error };
   return { kind: 'spawn', model: resolved, friendly, effort };
@@ -327,13 +390,13 @@ export function parseCommand(body: string): Command {
       let model: string | undefined;
       let friendly: string | undefined;
       let effort: string | undefined;
-      let engine: 'claude' | 'codex' | undefined;
+      let engine: 'claude' | 'codex' | 'agy' | undefined;
       for (const tok of tokens.slice(1)) {
         const kv = tok.match(/^([a-z]+)=(.*)$/);
         if (kv) {
           const [, key, value] = kv;
           if (key === 'engine') {
-            if (value !== 'claude' && value !== 'codex') return { kind: 'help', error: 'engine must be claude or codex' };
+            if (value !== 'claude' && value !== 'codex' && value !== 'agy') return { kind: 'help', error: 'engine must be claude, codex or agy' };
             engine = value;
           }
           else if (key === 'name') friendly = value;
@@ -362,6 +425,7 @@ export function parseCommand(body: string): Command {
         const validated = buildSpawnCommand(model, undefined, effort);
         if (validated.kind !== 'spawn') return validated;
         model = validated.model;
+        effort = validated.effort;
       } else if (effort !== undefined && ![...EFFORT_LEVELS, ...CODEX_EFFORTS, EFFORT_DEFAULT].includes(effort)) {
         return { kind: 'help', error: 'unknown effort level' };
       }

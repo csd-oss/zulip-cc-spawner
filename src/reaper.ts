@@ -17,6 +17,14 @@ import type { Notifier } from './notifier.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
 
+/** agy hands have no tmux session: the spawner's ACP runtime owns them. */
+export interface AgyHands {
+  owns(entry: Pick<BotEntry, 'engine'>): boolean;
+  /** Respawn + session/load after a spawner restart; degrades on failure. */
+  resume(entry: BotEntry): Promise<void>;
+  stop(key: string): Promise<void>;
+}
+
 const log = (msg: string) => console.log(`${new Date().toISOString()} [reaper] ${msg}`);
 
 /** Epoch ms of the newest message a hand's bot sent, anywhere, or undefined. */
@@ -37,6 +45,7 @@ export class Reaper {
     private readonly notifier: Notifier,
     private readonly config: Pick<SpawnerConfig, 'inactivityMs'>,
     private readonly lastPost: LastPostLookup,
+    private readonly agy?: AgyHands,
   ) {}
 
   /** Startup: align the registry with tmux. Silent (no Zulip spam). */
@@ -48,6 +57,15 @@ export class Reaper {
       await this.retryCleanup(entry);
     }
     for (const entry of this.registry.alive()) {
+      if (this.agy?.owns(entry)) {
+        // Their children died with the previous spawner run: restore each
+        // session in the background (degraded with a notice if it cannot be).
+        if (!entry.degraded) {
+          log(`reconcile: ${entry.personaName} is an agy hand — restoring its session`);
+          void this.agy.resume(entry).catch((err) => log(`reconcile: ${entry.personaName} restore failed: ${(err as Error).message}`));
+        }
+        continue;
+      }
       if (!(await this.tmux.hasSession(entry.tmuxSession))) {
         log(`reconcile: ${entry.personaName} tmux session gone — marking died`);
         this.registry.update(entry, { status: 'reaped', endReason: 'died' });
@@ -64,7 +82,8 @@ export class Reaper {
   /** Kill a cleanup-pending session; only a confirmed kill frees the name. */
   private async retryCleanup(entry: BotEntry): Promise<void> {
     try {
-      await this.tmux.killSession(entry.tmuxSession);
+      if (this.agy?.owns(entry)) await this.agy.stop(entry.tmuxSession);
+      else await this.tmux.killSession(entry.tmuxSession);
       this.registry.update(entry, { status: 'failed' });
     } catch (err) {
       log(`cleanup of ${entry.tmuxSession} still failing: ${(err as Error).message}`);
@@ -84,7 +103,8 @@ export class Reaper {
   }
 
   private async check(entry: BotEntry): Promise<void> {
-    if (!(await this.tmux.hasSession(entry.tmuxSession))) {
+    // agy liveness is the runtime's: it restores or degrades the hand itself.
+    if (!this.agy?.owns(entry) && !(await this.tmux.hasSession(entry.tmuxSession))) {
       log(`${entry.personaName}: session died`);
       this.registry.update(entry, { status: 'reaped', endReason: 'died' });
       await this.notifier.postHome(entry, `${entry.personaName} exited on its own (tmux session gone). \`spawn ${entry.model} name=${this.registry.commandTarget(entry)}\` revives the same identity and conversation.`);
@@ -118,7 +138,8 @@ export class Reaper {
     const idle = formatDuration(Date.now() - last);
     log(`${entry.personaName}: idle ${idle} — reaping`);
     await this.notifier.postHome(entry, `Reaping ${entry.personaName} — no public activity for ~${idle}. Its identity and conversation are kept; \`spawn ${entry.model} name=${this.registry.commandTarget(entry)}\` revives it.`);
-    await this.tmux.killSession(entry.tmuxSession);
+    if (this.agy?.owns(entry)) await this.agy.stop(entry.tmuxSession);
+    else await this.tmux.killSession(entry.tmuxSession);
     this.registry.update(entry, { status: 'reaped', endReason: 'reaped-idle' });
   }
 }
