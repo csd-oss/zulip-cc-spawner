@@ -14,7 +14,9 @@
  *   show [<name>]          (aliases: request, refresh)
  *   press <name> <keys…>
  *   rescan
- *   help
+ *   help [<command>|engines]
+ *
+ * The replies to `help` are in help.ts; every verb here must have an entry there.
  */
 export type Command =
   | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' | 'agy' }
@@ -30,7 +32,8 @@ export type Command =
   | { kind: 'show'; target?: string }
   | { kind: 'press'; target: string; keys: string[] }
   | { kind: 'rescan' }
-  | { kind: 'help'; error?: string; unknownVerb?: boolean };
+  /** `topic`: `help <topic>`, or the command whose arguments did not parse. */
+  | { kind: 'help'; topic?: string; error?: string; unknownVerb?: boolean };
 
 // Model ids may be dotted ids or provider paths (bedrock ids with : and /).
 // Always single-quoted into the shell later.
@@ -63,7 +66,7 @@ interface ModelCapability {
   /** Advisory only: Codex compatibility is decided by the CLI. */
   upstreamMax?: string;
 }
-const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const CODEX_EFFORTS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 /** Effort suffixes agy puts on its model ids (`gemini-4-neon-high`); which
  *  ones a family really offers is read from the session's availableModels. */
 export const AGY_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh'];
@@ -81,6 +84,8 @@ export function splitAgyModel(id: string): { family: string; effort?: string } {
 // live session reports is learned too (see learnAgyModels). Claude family
 // names and `gpt` are never agy short names.
 const AGY_SHORT_FAMILIES = new Set(['neon', 'carbon', 'hydrogen']);
+/** Short names known to exist (`neon-4`), for help; resolution takes any major. */
+const AGY_SHORT_NAMES = new Set([...AGY_SHORT_FAMILIES].map((family) => `${family}-4`));
 const NOT_AGY_SHORT = new Set(['fable', 'opus', 'sonnet', 'haiku', 'claude', 'gpt', 'gemini', 'best', 'opusplan']);
 const AGY_SHORT_RE = new RegExp(`^([a-z]+)-(\\d+)(?:-(${AGY_EFFORTS.join('|')}))?$`, 'i');
 const AGY_GEMINI_RE = /^gemini-(\d+)-([a-z]+)$/;
@@ -89,7 +94,10 @@ const AGY_GEMINI_RE = /^gemini-(\d+)-([a-z]+)$/;
 export function learnAgyModels(ids: readonly string[]): void {
   for (const id of ids) {
     const m = splitAgyModel(id).family.match(AGY_GEMINI_RE);
-    if (m && !NOT_AGY_SHORT.has(m[2])) AGY_SHORT_FAMILIES.add(m[2]);
+    if (m && !NOT_AGY_SHORT.has(m[2])) {
+      AGY_SHORT_FAMILIES.add(m[2]);
+      AGY_SHORT_NAMES.add(`${m[2]}-${m[1]}`);
+    }
   }
 }
 
@@ -106,12 +114,31 @@ export function agyShortFamilies(): string[] {
   return [...AGY_SHORT_FAMILIES];
 }
 
+/** `neon-4`, `carbon-4`, …: the seeded short names plus every one learned. */
+export function agyShortNames(): string[] {
+  return [...AGY_SHORT_NAMES];
+}
+
+/** Model-name prefixes that pick an engine; anything else is Claude's. */
+export const ENGINE_PREFIX = { codex: 'gpt-', agy: 'gemini-' } as const;
+const startsWithPrefix = (model: string, prefix: string) => model.toLowerCase().startsWith(prefix);
+
 /** Ordered, first match per engine. Preserve the existing Claude pattern rules. */
 export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
-  // Relayed upstream codex PR #761 capability data; not independently verified.
+  // The rule: one row for exactly each `visibility: "list"` slug in the
+  // catalog codex-cli 0.172.0 ships (`codex debug models --bundled`), newest
+  // first, with the highest effort it lists (every one starts at `low`).
+  // `hide` slugs (codex-auto-review, gpt-daybreak-*) are left out, and so are
+  // slugs that are not in the catalog at all (gpt-5.4-mini). Legacy is not
+  // hidden: gpt-5.5 is still `list`. A refreshed account catalog
+  // (`codex debug models`) can differ; this table follows the shipped one.
+  // Advisory only — see below.
   ...([
-    ['gpt-6-astra', 'ultra'], ['gpt-5.6-sol', 'ultra'], ['gpt-5.6-terra', 'ultra'],
-    ['gpt-5.6-luna', 'max'], ['gpt-5.5', 'xhigh'], ['gpt-5.4-mini', 'xhigh'],
+    ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'ultra'],
+    ['gpt-6.1-sol', 'ultra'], ['gpt-6.1-terra', 'ultra'],
+    ['gpt-6-astra', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max'],
+    ['gpt-5.6-sol', 'ultra'], ['gpt-5.6-terra', 'ultra'], ['gpt-5.6-luna', 'max'],
+    ['gpt-5.5', 'xhigh'],
   ] as const).map(([model, upstreamMax]) => ({
     label: model, engine: 'codex' as const,
     matches: (id: string) => id.toLowerCase() === model,
@@ -137,7 +164,7 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
 ];
 
 export function modelCapability(model: string, engine?: Engine): ModelCapability {
-  const selected = engine ?? (/^gpt-/i.test(model) ? 'codex' : /^gemini-/i.test(model) ? 'agy' : 'claude');
+  const selected = engine ?? (startsWithPrefix(model, ENGINE_PREFIX.codex) ? 'codex' : startsWithPrefix(model, ENGINE_PREFIX.agy) ? 'agy' : 'claude');
   return MODEL_CAPABILITIES.find((row) => row.engine === selected && row.matches(model))!;
 }
 
@@ -156,29 +183,6 @@ export function effortError(effort: string, model: string, engine?: Engine): str
   }
   return `effort \`${effort}\` is not available on \`${model}\` — the CLI would silently run it at \`high\`; pick \`high\` or a newer model`;
 }
-
-export const USAGE = [
-  'Usage (mention me):',
-  '`spawn <model> [name=<friendly-or-listed-target>] [effort=<level>] [engine=codex|claude|agy]` — spawn a hand whose home is this stream + topic (model explicit: fable-5-2, opus-5-5, sonnet-5-5, haiku-4-5, … or a full id; Claude effort: low, medium, high, xhigh, max, ultracode — kept across revivals, `effort=default` clears it)',
-  'Codex: `gpt-*` → `codex` CLI; `gemini-*`, `neon-4`, `carbon-4`, `hydrogen-4` → `agy`; other ids → `claude`. Override with `engine=codex|claude` (or `engine=agy`). Display names: `[cx-<model>] <name>` (Claude: `[cc-<model>] <name>`); new bot emails/tmux/workdirs use only `cx-<name>` / `cc-<name>`.',
-  'agy (Antigravity): `gemini-*` or a short name (`neon-4`, `carbon-4`, `hydrogen-4`) → `agy acp` (or `engine=agy`, also for agy\'s `claude-*` ids). Display names `[ag-<model>/<effort>] <name>`, tmux-free; `effort=low|medium|high|xhigh|default` picks the agy model id of that family (`neon-4 effort=high` → `gemini-4-neon-high`; `default` = agy\'s default for the family); `peek` shows its recent ACP transcript, `press`/`show` do not apply.',
-  `Codex efforts: ${[...new Set(MODEL_CAPABILITIES.filter((r) => r.engine === 'codex').flatMap((r) => r.efforts))].join(', ')} (passed through; model-dependent).`,
-  '`model <hand> [<model>] [effort=...]` — live same-engine switch (follows creatorOnlyControls; open by default); omit model to list the live menu',
-  '`rename <hand> <new-friendly-name>` — change the visible name only (follows creatorOnlyControls; open by default); old names remain aliases, including on revival',
-  'Rename/model, model-menu answers and model-changing revival follow `creatorOnlyControls`: any allowed caller by default; creator/owner in strict mode (adopted hands with neither creator nor configured owner stay collaborative).',
-  '`models` (or `help models`) — aliases, full ids, CLIs, allowed efforts and default behaviour',
-  '`list` — show running hands',
-  '`list stopped` — stopped hands with short name, creator, linked home and relative last activity',
-  '`delete <hand> force-legacy` — configured admins only: preview legacy paths/bot IDs, then use the separate expiring confirmation token shown. No creation attestation is fabricated.',
-  '`list stopped [mine|by=<user-id>|by=unknown] [by size]` — filter by recorded creator; show bounded apparent work-dir sizes in MB (GB at 1,000 MB), largest measured first with by size; partial/unknown sizes are labelled.',
-  '`delete <hand> [confirm]` — creator/owner only, regardless of creatorOnlyControls; stopped hands only. Without confirm, preview registry entries, hand dir, workDir and bot deactivation; confirm permanently removes them (only proven spawner-created bots are deactivated). Replies here.',
-  '`stop <name>` — stop a hand (identity and conversation are kept; `spawn` the same name revives it, optionally with a new home/model)',
-  '`peek <name> [lines] [here]` — terminal tail (default 20 lines), DM by default; here shares it with everyone in the invoking topic (or replies in the invoking DM)',
-  '`answer <name> <choice>` — answer a hand\'s pending question or permission prompt (`2`, `1,3`, `yes`/`no`, `text: …`, or `esc`)',
-  '`show <name>` — read a blocked hand\'s screen again and post the request it is waiting on, in full; in its topic, `show` is enough. An answer is checked against the newest post: if the request changed or expired meanwhile, nothing is sent and the current one is posted',
-  '`press <name> <keys…>` — raw keystrokes into a hand\'s terminal (`press scout 1 enter`; keys: digits, `enter`, `esc`, `tab`, `up`/`down`, `ctrl-c`, or literal text)',
-  '`rescan` — re-check every hand for an open question dialog and (re)post it',
-].join('\n');
 
 /**
  * Explicit model names → ids passed to `claude --model`. Bare family aliases
@@ -204,7 +208,7 @@ export const MODEL_CHOICES = Object.keys(MODEL_ALIASES);
 /** Human-readable listing uses the same capability rows as validation. */
 export function modelsListing(): string {
   const format = (label: string, row: ModelCapability) =>
-    `* ${label} — ${row.engine}: ${[...row.efforts, EFFORT_DEFAULT].join(', ')}${row.engine === 'codex' ? ' — passed to codex (model-dependent)' : ''}${row.upstreamMax ? `; advisory: up to ${row.upstreamMax} (upstream data; higher passed through, codex decides)` : ''}`;
+    `* ${label} — ${row.engine}: ${[...row.efforts, EFFORT_DEFAULT].join(', ')}${row.engine === 'codex' ? ' — passed to codex (model-dependent)' : ''}${row.upstreamMax ? `; advisory: codex lists low to ${row.upstreamMax} (others passed through, codex decides)` : ''}`;
   return [
     'Models → CLI: allowed efforts (patterns below are first-match per CLI).',
     ...Object.entries(MODEL_ALIASES).map(([alias, id]) => format(`\`${alias}\` → \`${id}\``, modelCapability(id))),
@@ -374,8 +378,18 @@ export function stripMentions(content: string): string {
   return s.trim();
 }
 
-/** Parse a message body (mentions already stripped). */
+/**
+ * Parse a message body (mentions already stripped). A known command that does
+ * not parse comes back as `help` about that command, with the reason.
+ */
 export function parseCommand(body: string): Command {
+  const cmd = parseVerb(body);
+  if (cmd.kind !== 'help' || !cmd.error || cmd.unknownVerb || cmd.topic) return cmd;
+  const verb = body.trim().split(/\s+/, 1)[0].toLowerCase();
+  return { ...cmd, topic: verb };
+}
+
+function parseVerb(body: string): Command {
   const tokens: string[] = body.match(/@_?\*\*[^*]+\*\*|\[[a-z0-9-]+(?:\/[a-z]+)?\]\s+[A-Za-z0-9-]+|\S+/gi) ?? [];
   if (tokens.length === 0) return { kind: 'help' };
   const verb = tokens[0].toLowerCase();
@@ -502,6 +516,7 @@ export function parseCommand(body: string): Command {
       return extra(1) ?? { kind: 'rescan' };
     case 'help':
       if (tokens[1]?.toLowerCase() === 'models') return extra(2) ?? { kind: 'models' };
+      if (tokens[1]) return extra(2) ?? { kind: 'help', topic: tokens[1].toLowerCase() };
       return { kind: 'help' };
     default:
       return { kind: 'help', error: `unknown command \`${verb}\``, unknownVerb: true };

@@ -24,7 +24,6 @@ import { isAllowed, type GroupCheck, type Invoker, type Where } from './auth.js'
 import {
   EFFORT_DEFAULT,
   PEEK_DEFAULT_LINES,
-  USAGE,
   buildAnswerCommand,
   effortError,
   resolveModel,
@@ -33,6 +32,7 @@ import {
   type Command,
 } from './commands.js';
 import type { SpawnerConfig } from './config.js';
+import { helpReply } from './help.js';
 import { buildCodexPrompt, buildResumePrompt, buildSeedPrompt, writeHandFiles, handPaths } from './handfiles.js';
 import type { AgentHost } from './host.js';
 import type { ClaudeLauncher } from './launcher.js';
@@ -168,7 +168,7 @@ export class SpawnerActions {
       case 'rescan':
         return { content: await this.rescan() };
       case 'help':
-        return { content: cmd.error ? `${cmd.error}\n${USAGE}` : USAGE };
+        return { content: helpReply(cmd) };
     }
   }
 

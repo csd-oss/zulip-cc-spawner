@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { SpawnerActions } from '../src/actions.js';
 import { parseCommand } from '../src/commands.js';
+import { commandHelp } from '../src/help.js';
 import type { Where } from '../src/auth.js';
 import type { SpawnerConfig } from '../src/config.js';
 import { LocalHost } from '../src/host.js';
@@ -1240,4 +1241,38 @@ for (const field of ['botEmail', 'nameAliases'] as const) test(`fresh spawn rese
   assert.match((await f.run('spawn opus-5-5 name=fresh')).content, /Name collision/);
   assert.deepEqual(f.registry.all(), before);
   assert.deepEqual(f.launches, []); assert.deepEqual(f.subscriptions, []);
+});
+
+// Each `help model` example runs, through the real actions and live switcher,
+// on a hand of the engine it names (scout: Claude, fixer: Codex). The agy
+// example (atlas) runs in agy.test.ts.
+test('every `help model` example for a Claude or Codex hand works on that engine', async () => {
+  const examples = commandHelp('model')!.examples;
+  const engines: Record<string, 'claude' | 'codex' | 'agy'> = { scout: 'claude', fixer: 'codex', atlas: 'agy' };
+  for (const example of examples) {
+    const cmd = parseCommand(example) as { kind: string; target: string; model?: string };
+    assert.ok(cmd.target in engines, `${example}: unknown example hand`);
+    const engine = engines[cmd.target];
+    if (engine === 'agy') continue;
+    const f = fixture();
+    const e = f.prior(engine === 'claude'
+      ? { status: 'alive', personaName: '[cc-opus-5-5] Scout', model: 'claude-opus-5-5' }
+      : { status: 'alive', suffix: 'fixer', engine, harness: 'cx', personaName: '[cx-gpt-6-sol] Fixer', model: 'gpt-6-sol', tmuxSession: 'cx-fixer', botUserId: 43, botEmail: 'cx-fixer-bot@x' });
+    f.state.running = true;
+    f.state.panes = engine === 'codex'
+      ? ['Ask Codex to do anything', CODEX_MODELS, CODEX_REASONING, CODEX_CHANGED]
+      : cmd.model
+        ? ['? for shortcuts', CLAUDE_CONFIRM.replaceAll('Opus 5.5', 'Sonnet 5.5'), CLAUDE_CHANGED.replace('Opus 5.5', 'Sonnet 5.5')]
+        : ['? for shortcuts', 'Select model\n❯ 1. Sonnet 5.5\n  2. Opus 5.5'];
+    const reply = (await f.run(example)).content;
+    if (cmd.model) {
+      assert.match(reply, /without stopping/, `${example}: ${reply}`);
+      assert.equal(f.registry.findAlive(cmd.target)!.model, cmd.model, example);
+    } else {
+      assert.match(reply, /menu posted/, `${example}: ${reply}`);
+    }
+    assert.equal(e.status, 'alive', example);
+    assert.equal(f.launches.length, 0, example);
+  }
+  assert.ok(examples.some((x) => x.startsWith('model atlas ')), 'an agy example');
 });

@@ -27,6 +27,7 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** show scout                                   # read its screen again, post the request in full
 @**CC Spawner** press scout 1 enter                          # raw keys (not for prompts: use answer)
 @**CC Spawner** rescan
+@**CC Spawner** help [<command>|engines]                     # overview; one command; models per engine
 ```
 
 `list` and `list stopped` use Markdown tables with columns **hand / model / home /
@@ -259,10 +260,15 @@ All Codex models accept the portal vocabulary `minimal`, `low`, `medium`, `high`
 `xhigh`, `max`, and `ultra` for pass-through, including listed models, unlisted
 models and arbitrary ids with `engine=codex`. Codex decides model compatibility;
 local packaged CLI/help does not establish unsupported-effort behavior.
-`models` shows relayed capability data (upstream codex PR #761, not independently
-verified) as **advisory only**: Astra/Sol/Terra up to ultra, Luna up to max,
-and 5.5/5.4-mini up to xhigh. Higher vocabulary efforts are still passed through.
-`ultracode` is Claude-only. For example: `spawn gpt-5.5 name=scout effort=ultra`.
+Listed Codex models, newest first: exactly the `visibility: "list"` slugs of
+the catalog codex-cli 0.172.0 ships (`codex debug models --bundled`):
+`gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`,
+`gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`,
+`gpt-5.5` (legacy, still listed). Hidden slugs are left out. `models` shows the
+efforts the catalog lists as **advisory only**: low to ultra, Luna low to max,
+`gpt-5.5` low to xhigh. Other vocabulary efforts and unlisted `gpt-*` names
+(e.g. `gpt-5.4-mini`) are still passed through.
+`ultracode` is Claude-only. For example: `spawn gpt-6.2-sol name=scout effort=ultra`.
 Claude's existing rules are unchanged: they are documented as preventing silent
 CLI fallback; consult `models`.
 There is no default model. `effort=default` clears any stored effort and lets
@@ -454,7 +460,7 @@ upload root; overlapping private/workspace paths are also left unexported.
 
 ## Codex hands
 
-`spawn gpt-5 name=scout effort=high` infers Codex; Claude remains the default
+`spawn gpt-6.2-sol name=scout effort=high` infers Codex; Claude remains the default
 for other models. `engine=codex` or `engine=claude` overrides inference.
 Codex identities use `[cx-<model>] <name>` (the existing bounded model slug).
 Set optional `codexBin` to the agents user's Codex executable; default: `codex`.

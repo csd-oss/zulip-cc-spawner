@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelSlug, parseCommand, resolveModel, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES, USAGE } from '../src/commands.js';
+import { modelSlug, parseCommand, resolveModel, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES } from '../src/commands.js';
+import { enginesHelp } from '../src/help.js';
 import { startsWithMention } from '../src/control.js';
 
 test('spawn resolves explicit model aliases and options', () => {
@@ -140,11 +141,11 @@ test('modelSlug keeps names short and stable', () => {
 test('models and help models parse with fixed arity; help documents Codex', () => {
   for (const text of ['models', 'help models', 'HELP MODELS']) assert.deepEqual(parseCommand(text), { kind: 'models' });
   for (const text of ['models extra', 'help models extra']) assert.equal(parseCommand(text).kind, 'help');
-  for (const text of ['gpt-*', 'engine=codex|claude', '[cx-<model>] <name>', 'Codex efforts:', 'minimal', 'xhigh', 'max', 'ultra', 'models']) assert.ok(USAGE.includes(text), text);
+  for (const text of ['`gpt-`', '`engine=codex`', '`engine=claude`', 'minimal', 'xhigh', 'max', 'ultra', '`models`']) assert.ok(enginesHelp().includes(text), text);
 });
 
 const capabilityCases: [string, string[]][] = [
-  ...['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-unknown', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini'].map((m): [string, string[]] => [m, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']]),
+  ...['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-unknown', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini'].map((m): [string, string[]] => [m, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']]),
   ...['claude-3-opus', 'claude-haiku-4-5', 'claude-sonnet-4-5'].map((m): [string, string[]] => [m, []]),
   ['claude-opus-4-5', ['low', 'medium', 'high']],
   ['claude-opus-4-6', ['low', 'medium', 'high', 'max']],
@@ -197,17 +198,24 @@ for (const model of ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-lun
 
 test('Codex upstream ceilings are advisory, never validation limits', () => {
   for (const [model, ceiling] of [
-    ['gpt-6-astra', 'ultra'], ['gpt-5.6-sol', 'ultra'], ['gpt-5.6-terra', 'ultra'],
-    ['gpt-5.6-luna', 'max'], ['gpt-5.5', 'xhigh'], ['gpt-5.4-mini', 'xhigh'],
+    ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'ultra'], ['gpt-6.1-sol', 'ultra'], ['gpt-6.1-terra', 'ultra'],
+    ['gpt-6-astra', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max'],
+    ['gpt-5.6-sol', 'ultra'], ['gpt-5.6-terra', 'ultra'], ['gpt-5.6-luna', 'max'],
+    ['gpt-5.5', 'xhigh'],
   ]) {
     const row = modelCapability(model);
     assert.equal(row.upstreamMax, ceiling);
     const line = modelsListing().split('\n').find(line => line.startsWith(`* ${model} —`))!;
-    assert.ok(line.includes(`advisory: up to ${ceiling} (upstream data; higher passed through, codex decides)`));
+    assert.ok(line.includes(`advisory: codex lists low to ${ceiling} (others passed through, codex decides)`));
     for (const effort of ['bogus', 'ultracode', "high';echo-PWN", '$(id)', 'high;id', 'high"']) {
       assert.ok(effortError(effort, model)!.includes(`on \`${model}\``));
       assert.equal(parseCommand(`spawn ${model} effort=${effort}`).kind, 'help');
     }
+  }
+  // A model codex does not list falls to the pass-through row: no advisory, every effort.
+  for (const model of ['gpt-5.4-mini']) {
+    assert.equal(modelCapability(model).upstreamMax, undefined, model);
+    assert.ok(!modelsListing().split('\n').some((line) => line.startsWith(`* ${model} —`)), model);
   }
 });
 

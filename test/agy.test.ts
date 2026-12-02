@@ -9,7 +9,8 @@ import { SpawnerActions } from '../src/actions.js';
 import { AGY_FAILURE, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
-import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel, USAGE } from '../src/commands.js';
+import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel } from '../src/commands.js';
+import { commandHelp, commandPage, enginesHelp } from '../src/help.js';
 import { validateAgyConfig, type SpawnerConfig } from '../src/config.js';
 import { handPaths } from '../src/handfiles.js';
 import { LocalHost } from '../src/host.js';
@@ -82,7 +83,7 @@ test('engine selection: gemini-* → agy, ag- names; agy ids split into family +
   assert.deepEqual(handName('gemini-4-neon-high', 'Scout'), { personaName: '[ag-neon-4-high/d] Scout', shortName: 'ag-scout' });
   assert.deepEqual(parseCommand('spawn gemini-4-neon-high name=scout'), { kind: 'spawn', model: 'gemini-4-neon', friendly: 'scout', effort: 'high' });
   assert.deepEqual(parseCommand('spawn other engine=agy'), { kind: 'spawn', model: 'other', friendly: undefined, effort: undefined, engine: 'agy' });
-  assert.ok(USAGE.includes('[engine=codex|claude|agy]'));
+  assert.ok(commandPage(commandHelp('spawn')!).includes('`claude`, `codex` or `agy`'));
   assert.match(String((parseCommand('spawn x engine=gemini') as { error?: string }).error), /claude, codex or agy/);
 });
 
@@ -818,7 +819,8 @@ test('effort: spawn/model parse accept agy efforts (incl. default) and keep the 
   assert.deepEqual(parseCommand('model scout effort=xhigh'), { kind: 'model', target: 'scout', model: undefined, effort: 'xhigh' });
   assert.deepEqual(parseCommand('model scout gemini-4-carbon-low'), { kind: 'model', target: 'scout', model: 'gemini-4-carbon', effort: 'low' });
   assert.match(modelsListing(), /neon-4[^\n]*— agy: low, medium, high, xhigh, default/);
-  assert.match(USAGE, /`effort=low\|medium\|high\|xhigh\|default` picks the agy model id/);
+  assert.match(enginesHelp(), /Effort: low, medium, high, xhigh, default — each model offers some/);
+  assert.match(enginesHelp(), /`neon-4 effort=high` runs `gemini-4-neon-high`/);
 });
 
 test('short names: neon-4/carbon-4/hydrogen-4 select agy; gpt-* and claude names keep their engines', () => {
@@ -980,4 +982,21 @@ test('hang guard config: 10 min idle default, cap off by default, whole non-nega
   assert.throws(() => validateAgyConfig({ agentsHome: '/h', agyTurnIdleMs: -1 }), /agyTurnIdleMs must be a whole number/);
   assert.throws(() => validateAgyConfig({ agentsHome: '/h', agyTurnMaxMs: 1.5 }), /agyTurnMaxMs must be a whole number/);
   assert.throws(() => validateAgyConfig({ agentsHome: '/h', agyTurnIdleMs: '600000' as never }), /agyTurnIdleMs/);
+});
+
+// `help spawn` starts atlas on agy; each `help model` example for atlas then
+// switches it live (the Claude and Codex ones run in rehome-model.test.ts).
+test('`help spawn`/`help model` agy examples work on an agy hand', async () => {
+  const s = setup();
+  const a = actionsFixture(s);
+  const spawn = commandHelp('spawn')!.examples.find((x) => x.includes('name=atlas'))!;
+  assert.match(await a.run(spawn), /^Spawned @\*\*\[ag-neon-4\/low\] atlas\*\*/);
+  await a.runtime.idle('ag-atlas');
+  const examples = commandHelp('model')!.examples.filter((x) => x.startsWith('model atlas '));
+  assert.ok(examples.length > 0);
+  for (const example of examples) {
+    assert.match(await a.run(example), /without stopping/, example);
+  }
+  const e = a.registry.findAlive('atlas')!;
+  assert.deepEqual([e.model, e.effort], ['gemini-4-neon', 'high']);
 });
