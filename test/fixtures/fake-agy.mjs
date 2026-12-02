@@ -8,11 +8,13 @@
 //   auth-required present ⇒ session/new fails with ACP auth_required (-32000)
 //   fail-set-model present ⇒ session/set_model fails (-32601)
 //   models.json    optional ["id", …] replacing the agy 1.5.21 model list
+//   accept-any-model present ⇒ session/set_model takes ids it does not list
 // Flags: `--dangerously-skip-permissions` ⇒ no session/request_permission is
 // ever sent (agy auto-approves); `--disable-telemetry` is accepted.
 // Prompt markers: PERMISSION, DIE, WAIT<ms>, SLOW (honors cancel), STALL<ms>
 // (no events, honors cancel), HANG (no events, ignores cancel, never answers),
-// TRICKLE<n>x<ms> (n updates, one every <ms>, honors cancel).
+// TRICKLE<n>x<ms> (n updates, one every <ms>, honors cancel), FAILTOOL (a
+// tool call that fails), BIGUSAGE (a long usage reply).
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -88,7 +90,7 @@ async function handle(msg) {
     }
     case 'session/set_model':
       if (existsSync(join(home, 'fail-set-model'))) return fail(-32601, 'method not found: session/set_model');
-      if (!ids.includes(params.modelId)) return fail(-32602, `unknown model ${params.modelId}`);
+      if (!ids.includes(params.modelId) && !existsSync(join(home, 'accept-any-model'))) return fail(-32602, `unknown model ${params.modelId}`);
       writeFileSync(modelsFile, JSON.stringify({ ...sessionModels(), [params.sessionId]: params.modelId }));
       return reply({});
     case 'session/prompt': {
@@ -121,6 +123,10 @@ async function handle(msg) {
         log({ ev: 'permission-answer', answer });
         update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `permission: ${answer?.outcome?.optionId ?? answer?.outcome?.outcome}\n` } });
       }
+      if (text.includes('FAILTOOL')) {
+        update(sid, { sessionUpdate: 'tool_call', toolCallId: 't3', title: 'Run shell: make `all`', kind: 'execute', status: 'in_progress' });
+        update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't3', status: 'failed' });
+      }
       const wait = text.match(/WAIT(\d+)/);
       if (wait) await sleep(Number(wait[1]));
       if (text.includes('HANG')) { log({ ev: 'hang' }); return; }
@@ -140,7 +146,10 @@ async function handle(msg) {
         for (let i = 0; i < 100 && !cancelled; i++) await sleep(50);
       }
       log({ ev: 'prompt-end', text, cancelled });
-      return reply({ stopReason: cancelled ? 'cancelled' : 'end_turn', usage: { inputTokens: 1, outputTokens: 2 } });
+      const usage = text.includes('BIGUSAGE')
+        ? { inputTokens: 123456, outputTokens: 7890, totalTokens: 131346, cachedReadTokens: 100000, thoughtTokens: 4321, perModel: { 'gemini-4-hydrogen-high': { inputTokens: 123456, outputTokens: 7890, note: 'x'.repeat(200) } } }
+        : { inputTokens: 1, outputTokens: 2 };
+      return reply({ stopReason: cancelled ? 'cancelled' : 'end_turn', usage });
     }
     default:
       return fail(-32601, `method not found: ${method}`);

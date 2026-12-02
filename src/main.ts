@@ -114,7 +114,7 @@ async function main(): Promise<void> {
     },
   });
   control = new ZulipControl(spawnerClient, actions, notifier, config, new ControlState(STATE_PATH),
-    { onMessage: (m) => { codexWake.onMessage(m); agyWake.onMessage(m); } });
+    { onMessage: (m) => { codexWake.onMessage(m); agyWake.onMessage(m); agy.onMessage(m); } });
 
   await actions.enqueue(() => reaper.reconcile());
   await control.start();

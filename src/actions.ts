@@ -19,7 +19,7 @@ import { resolve } from 'node:path';
 import { prepareWorkDir } from './workdir.js';
 import { ProcessLivenessError, deletionPaths, handStopped, type CheckedDeletionPath, type DeletionPath } from './delete-hand.js';
 import { handIdentityName, handName, harnessFor, isHandTarget, modelDisplayName } from './names.js';
-import type { AgyRuntime } from './agy.js';
+import { usageSummary, type AgyRuntime } from './agy.js';
 import { isAllowed, type GroupCheck, type Invoker, type Where } from './auth.js';
 import {
   EFFORT_DEFAULT,
@@ -27,6 +27,7 @@ import {
   buildAnswerCommand,
   effortError,
   resolveModel,
+  splitAgyModel,
   modelSlug,
   modelsListing,
   type Command,
@@ -455,15 +456,17 @@ export class SpawnerActions {
       let modelWarning = '';
       if (!result.warning) {
         registry.update(entry, { model: cmd.model, effort });
-        if (prior && (modelChange || prior.effort !== effort)) modelWarning = await this.renameModel(entry);
+        // agy resolves a default effort only now: the name follows what it picked.
+        if ((prior && (modelChange || prior.effort !== effort)) || (engine === 'agy' && this.displayName(entry) !== entry.personaName)) {
+          modelWarning = await this.renameModel(entry);
+        }
       } else if (modelChange || prior && prior.effort !== effort) {
         modelWarning = '\n⚠️ Model/effort switch not confirmed; registry model/effort and bot display name kept. Inspect with `peek`.';
       }
       this.d.codexWake?.ready(entry);
       this.d.agyWake?.ready(entry);
 
-      const agyId = engine === 'agy' ? this.d.agy?.modelId(shortName) : undefined;
-      const label = modelLabel(entry) + (agyId ? `; agy id \`${agyId}\`` : '');
+      const label = modelLabel(entry) + (engine === 'agy' ? this.agyIdNote(entry) : '');
       const runsIn = engine === 'agy' ? `agy acp process \`${shortName}\`` : `tmux \`${shortName}\``;
       const note = (result.warning ? `\n⚠️ ${result.warning}` : '') + modelWarning;
       if (canResume) {
@@ -571,11 +574,27 @@ export class SpawnerActions {
     return `Renamed **${oldName}** to **${fullName}**. Old names remain aliases; same bot, session, workdir and conversation.`;
   }
 
+  /** The display name the hand should carry now. An agy hand on agy's
+   *  default effort shows the effort agy resolved (from the confirmed model
+   *  id), not `d`; an id without an effort suffix keeps the stored one. */
+  private displayName(entry: BotEntry): string {
+    const id = entry.engine === 'agy' ? this.d.agy?.modelId(entry.tmuxSession) : undefined;
+    return modelDisplayName(entry, entry.model, (id && splitAgyModel(id).effort) || entry.effort);
+  }
+
+  /** `; agy id …` for replies, saying so when agy listed no models and the
+   *  id was therefore sent as asked, with agy choosing the effort. */
+  private agyIdNote(entry: BotEntry, id = this.d.agy?.modelId(entry.tmuxSession)): string {
+    if (!id) return '';
+    const unlisted = !this.d.agy?.models(entry)?.length && !splitAgyModel(id).effort;
+    return `; agy id \`${id}\`${unlisted ? ' — agy listed no models, so this id was sent as asked and agy picks its effort' : ''}`;
+  }
+
   /** Model truth is committed before the cosmetic rename. A PATCH failure must
    * never roll back a successful session switch or lose the existing bot. */
   private async renameModel(entry: BotEntry): Promise<string> {
     try {
-      const fullName = modelDisplayName(entry, entry.model);
+      const fullName = this.displayName(entry);
       await this.d.provisioner.rename(entry.botUserId, fullName);
       this.d.registry.update(entry, {
         nameAliases: [...new Set([...(entry.nameAliases ?? []), entry.personaName])],
@@ -653,7 +672,7 @@ export class SpawnerActions {
     }
     this.d.registry.update(entry, { model: set.model, effort: set.effort });
     const warning = await this.renameModel(entry);
-    return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\` (agy id \`${set.modelId}\`) without stopping; same session and workdir.${warning}`;
+    return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\` (${this.agyIdNote(entry, set.modelId).slice(2)}) without stopping; same session and workdir.${warning}`;
   }
 
   private async answerModel(inv: Invocation, entry: BotEntry, spec: string): Promise<string> {
@@ -895,8 +914,8 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
     if (!view) return `**${entry.personaName}**'s agy process is not managed by this spawner run${entry.degraded ? ` (degraded: ${entry.degraded})` : ''}.`;
     const idleMin = Math.round((Date.now() - Date.parse(entry.lastActivity)) / 60_000);
     const state = entry.degraded ? `degraded: ${entry.degraded}` : !view.running ? 'agy process not running' : view.busy ? 'working on a turn' : 'idle';
-    const usage = (view.usage === undefined ? '' : ` · context ${JSON.stringify(view.usage).slice(0, 120)}`) +
-      (view.turnUsage === undefined ? '' : ` · last turn ${JSON.stringify(view.turnUsage).slice(0, 120)}`);
+    const usage = (view.usage === undefined ? '' : ` · context ${usageSummary(view.usage)}`) +
+      (view.turnUsage === undefined ? '' : ` · last turn ${usageSummary(view.turnUsage)}`);
     const header = [
       `**${entry.personaName}** (${modelLabel(entry)}${view.modelId ? `; agy id \`${view.modelId}\`` : ''}) — agy acp \`${entry.tmuxSession}\`${view.version ? ` (${view.version})` : ''}, home ${home(entry)}`,
       `${state} · up ${formatDuration(view.uptimeSec)} · last public activity ${formatIdle(idleMin)} ago · spawned by ${entry.spawnedBy?.username ?? 'unknown'}${usage}`,

@@ -82,6 +82,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
       'Choice: a number (`2`), several (`1,3`), `yes`/`no`, `text: …` for your own words, or `esc` to dismiss.',
       'In a topic where only one hand is waiting, the choice alone is enough: mention me with `2`.',
       'Also picks from a menu posted by `model`.',
+      'Permission prompts come from Claude hands only. agy hands follow the operator\'s setting: allowed, or refused without asking — if that ends a turn with no reply, I say so in the topic.',
     ],
     examples: ['answer scout 2', 'answer scout text: use the staging DB'],
   },
@@ -235,6 +236,7 @@ export function enginesHelp(): string {
     `- Short names: ${agyNames.map(code).join(', ')}`,
     `- Effort: ${efforts(AGY_EFFORTS)} — each model offers some of these`,
     ...(agyExample ? [`- ${code(`${agyExample} effort=high`)} runs ${code(resolveAgyShortName(`${agyExample}-high`)!)}`] : []),
+    '- Without `effort=`, agy picks; the hand\'s name shows the effort it picked',
     '',
     '`effort=default` lets the engine choose. Full table: `models`',
   ].join('\n');

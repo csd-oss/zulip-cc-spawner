@@ -32,12 +32,15 @@ export function handName(model: string, friendly: string, harness = harnessFor(i
   return { personaName, shortName };
 }
 
-/** Display name only: never derive persistent paths from a changed model. */
-export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string): string {
-  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, entry.harness ?? harnessFor(entry.engine), entry.effort).personaName;
+/** Display name only: never derive persistent paths from a changed model.
+ *  `effort` is the effort to show (default: the stored one); agy hands show
+ *  the effort agy actually resolved, which a stored "default" does not name. */
+export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string, effort = entry.effort): string {
+  const harness = entry.harness ?? harnessFor(entry.engine);
+  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, harness, effort).personaName;
   const bracket = entry.personaName.match(/^\[[^\]]+\] (.+)$/);
-  if (bracket) return handName(model, bracket[1], entry.harness ?? harnessFor(entry.engine), entry.effort).personaName;
-  return handName(model, entry.suffix, entry.harness ?? harnessFor(entry.engine), entry.effort).personaName;
+  if (bracket) return handName(model, bracket[1], harness, effort).personaName;
+  return handName(model, entry.suffix, harness, effort).personaName;
 }
 
 /** The reserved `hand:` prefix is case-insensitive; the encoded tmux name is exact. */

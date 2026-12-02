@@ -220,7 +220,7 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   Changing model or home (including topic) follows `creatorOnlyControls`: any allowed caller
   by default; creator/owner in strict mode (with the adopted-hand exception below).
   Revival never transfers authorship to the reviver; ordinary command allow-lists still apply.
-- **Blocked hands**: a question dialog or permission prompt is posted in the hand's topic; answer
+- **Blocked hands** (Claude hands; agy hands follow `agyPermission` and never ask): a question dialog or permission prompt is posted in the hand's topic; answer
   with `answer`, or in that topic simply `@**CC Spawner** yes` / `2` / `esc`. A permission prompt's
   post is the whole request as the hand's terminal shows it (see *Permission prompts* below);
   `show <hand>` (in its topic: `show`) reads the screen again and posts what is open now.
@@ -550,7 +550,7 @@ Config keys:
 | --- | --- | --- |
 | `agyBin` | `agy` | the agy executable, as the agents user sees it |
 | `agyHome` | unset | HOME (and `XDG_CONFIG/DATA/STATE/CACHE_HOME` under it) that agy — and only agy — runs with. Its login lives here. Must be an absolute path **outside `agentsHome`**: compared component by component, both as written and with symlinks resolved (a symlink, or a missing path under a symlinked parent, that lands inside `agentsHome` is refused; so is e.g. `<agentsHome>/..agy`). Checked at startup and again at every agy launch; if the spawner user cannot resolve the path (e.g. a non-traversable parent) the launch is refused rather than guessed. It must be readable/writable by the agents user. Unset ⇒ agy spawns fail with a clear message. Log agy in once as the agents user with `HOME=<agyHome>`; never copy the login into the hands' HOME. |
-| `agyPermission` | `allow` | `allow` (YOLO, like codex/claude hands): agy is launched as `agy acp --dangerously-skip-permissions` (agy: "Auto-approve all tool permission requests"), and any `session/request_permission` agy still sends is answered with its `allow_once` option. `deny`: launched **without** the flag; requests are answered `reject_once`. Only that `*_once` option is ever chosen (never `allow_always`/`reject_always`), and only if it has an `optionId`; otherwise the request is answered `cancelled`. Every request and answer is logged (`[agy] … permission request`) and shown in `peek`. |
+| `agyPermission` | `allow` | `allow` (YOLO, like codex/claude hands): agy is launched as `agy acp --dangerously-skip-permissions` (agy: "Auto-approve all tool permission requests"), and any `session/request_permission` agy still sends is answered with its `allow_once` option. `deny`: launched **without** the flag; requests are answered `reject_once` at once — a hard refusal, nobody is asked (answering permission prompts from Zulip is for Claude hands only). Only that `*_once` option is ever chosen (never `allow_always`/`reject_always`), and only if it has an `optionId`; otherwise the request is answered `cancelled`. Every request and answer is logged (`[agy] … permission request`) and shown in `peek`. When a turn ends after a refused permission or a failed tool call and the hand posted nothing to Zulip since the turn began (it waits up to 3 s for that post before the hand's next turn starts), the spawner posts one line to its home topic, e.g. ``⚠️ **[ag-neon-4/h] scout** (agy) turn ended: `Run shell: ls` refused by policy. It posted nothing this turn — mention it to continue.`` (or ``… `<tool>` failed. …``). |
 | `agyTurnIdleMs` | `600000` (10 min) | per-turn idle-progress timeout: no ACP event (`session/update` or an agent request) for this long ⇒ `session/cancel`, and a notice in the hand's home topic. The child and its session stay up; the next mention proceeds. If agy does not end the turn within 30 s of the cancel, the spawner abandons it locally (its late reply is dropped) so the queue moves on. `0` disables. |
 | `agyTurnMaxMs` | off (`0`/unset) | optional hard cap on one turn, regardless of progress; same handling as the idle timeout. |
 
@@ -610,13 +610,25 @@ agy encodes effort in its model ids: agy 1.5.21 lists
 - `default` = agy's default for the family: agy's default model when it is of
   that family; else the bare family id if listed (`gemini-pro-orchestrator`);
   else the family's variant at the effort of agy's default (`carbon-4` →
-  `gemini-4-carbon-high`). agy's default is read from `session/new`; a hand only
-  ever restored (spawner restart) uses its session's current model instead.
+  `gemini-4-carbon-high`). agy's default is read from `session/new`; a hand
+  started by `session/load` (a spawner restart, or a revival of a stopped
+  hand) uses its loaded session's current model instead.
 - `model <hand> effort=<e>` keeps the family; `model <hand> <model>` keeps the
   stored effort (an error if the new family lacks it — add `effort=`).
-- The display name shows model and effort (`[ag-neon-4/h] scout`,
-  `[ag-carbon-4/d] scout` for default); the spawn/model replies and `peek` show
-  the exact agy id.
+- The display name shows model and the effort agy actually runs: with
+  `effort=` given, that one (`[ag-neon-4/h] scout`); without it, the effort of
+  the id agy's default resolved to (`spawn hydrogen-4` → `gemini-4-hydrogen-high`
+  → `[ag-hydrogen-4/h] scout`), updated after spawn, revival and `model`. The
+  hand still stores "default"; a revival resolves it again, but a restored
+  session stands in for agy's default (above), so reviving with
+  `effort=default` a hand last run at `effort=low` keeps `low` (and shows
+  `/low`). Only
+  an id with no effort suffix (`gemini-pro-orchestrator`) shows `/d`; if agy
+  listed no models at all, the id is sent as asked and the reply says agy picks
+  its effort. A family agy names no default for (agy's default model is of
+  another family and has no matching effort) is refused with the efforts to
+  pick from — nothing is selected. The spawn/model replies and `peek` show the
+  exact agy id.
 - **Short names**: `neon-4`, `carbon-4`, `hydrogen-4` (optionally
   `-<effort>`) → `gemini-4-<name>`. Further `gemini-<major>-<name>` families
   that a live session lists are learned at runtime (e.g. a future
@@ -636,7 +648,9 @@ agy encodes effort in its model ids: agy 1.5.21 lists
 
 - **Modes**: `session/set_mode` is not called (agy offers `default`,
   `accept-edits`, `plan`). Permissions come from the launch flag
-  (`agyPermission`), with the request handler as the fallback.
+  (`agyPermission`), with the request handler as the fallback. agy's
+  permission requests are never posted to Zulip for an answer (that is
+  Claude-only): `allow` approves, `deny` refuses outright.
 - **Transport.** Each child's stdio is contained: non-JSON output and valid
   JSON that is not a JSON-RPC object are logged and skipped; a reply with the
   wrong `jsonrpc`, or with neither (or both) `result` and `error`, fails that

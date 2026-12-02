@@ -63,7 +63,7 @@ export function resolveAgyModel(ids: readonly string[] | undefined, agyDefault: 
   if (bare) return family;
   const defaultEffort = agyDefault ? splitAgyModel(agyDefault).effort : undefined;
   if (defaultEffort && efforts.includes(defaultEffort)) return `${family}-${defaultEffort}`;
-  throw new Error(`agy names no default effort for \`${family}\` — pick one: ${valid.replace(', default', '')}`);
+  throw new Error(`agy reports no default effort for \`${family}\`${agyDefault ? ` (its default model is \`${agyDefault}\`)` : ''}, so no model was selected — pick one with effort=: ${efforts.join(', ')}`);
 }
 
 /** Arguments for the long-lived ACP child. `agyPermission: allow` (default)
@@ -119,6 +119,10 @@ const defaultSpawn: AgySpawn = (cmd, args) => nodeSpawn(cmd, args, { stdio: ['pi
 const log = (msg: string) => console.log(`${new Date().toISOString()} [agy] ${msg}`);
 const MAX_LINES = 500;
 
+/** One session/prompt in flight. `setbacks`: permissions refused and tool
+ *  calls failed during it, for the notice when it ends without a post. */
+interface Turn { startedAt: number; lastEventAt: number; setbacks: string[] }
+
 /** A child the hand owns, from spawn until its exit is confirmed. */
 interface Proc { child: AcpChild; label: string; done: boolean; exited: Promise<void> }
 
@@ -148,7 +152,11 @@ interface Hand {
    *  budget spent); the registry's `degraded` follows once recorded. */
   refusal?: string;
   loading: boolean;
-  turn?: { startedAt: number; lastEventAt: number };
+  turn?: Turn;
+  /** When this run last saw the hand's bot post a Zulip message. */
+  lastPostAt?: number;
+  /** Wakes a finished turn's post grace early once the hand's post is seen. */
+  onPost?: () => void;
   lines: string[];
   partial: string;
   tools: Map<string, string>;
@@ -176,6 +184,9 @@ export interface AgyRuntimeDeps {
   /** After an idle/max-time session/cancel, how long the turn may take to
    *  wind down before it is abandoned locally (the queue moves on). */
   cancelGraceMs?: number;
+  /** After a turn with a refused permission or failed tool call ends, how
+   *  long to wait for the hand's own Zulip post to arrive before saying so. */
+  postGraceMs?: number;
 }
 
 export interface AgyStart {
@@ -328,6 +339,16 @@ export class AgyRuntime {
     h.modelId = modelId;
     this.line(h, `— model set to ${modelId}`);
     return { model: family, effort: h.effort, modelId };
+  }
+
+  /** Every Zulip message the spawner sees: a post by an agy hand's bot is
+   *  what tells a silent turn from one that answered. */
+  onMessage(m: { sender_id: number }): void {
+    for (const h of this.hands.values()) {
+      if (h.entry.botUserId !== m.sender_id) continue;
+      h.lastPostAt = Date.now();
+      h.onPost?.();
+    }
   }
 
   models(entry: BotEntry): string[] | undefined {
@@ -501,12 +522,13 @@ export class AgyRuntime {
     if (!conn?.alive) throw new Error('agy process is not running');
     this.flush(h);
     this.line(h, `> ${text.split('\n')[0].slice(0, 200)}`);
-    const turn = { startedAt: Date.now(), lastEventAt: Date.now() };
+    const turn: Turn = { startedAt: Date.now(), lastEventAt: Date.now(), setbacks: [] };
     h.turn = turn;
     const prompt = conn.request<{ stopReason?: string; usage?: unknown }>('session/prompt', {
       sessionId: h.sessionId, prompt: [{ type: 'text', text }],
     });
     const watchdog = this.watchdog(h, conn, turn);
+    let silent = false;
     try {
       const result = await Promise.race([prompt, watchdog.abandoned]);
       if (result === ABANDONED) {
@@ -520,6 +542,7 @@ export class AgyRuntime {
       if (result?.usage !== undefined) h.turnUsage = result.usage;
       this.flush(h);
       this.line(h, `— turn ended (${result?.stopReason ?? 'unknown'})`);
+      silent = turn.setbacks.length > 0 && !watchdog.fired();
     } catch (err) {
       this.flush(h);
       this.line(h, `— turn failed: ${(err as Error).message}`);
@@ -530,6 +553,35 @@ export class AgyRuntime {
       watchdog.stop();
       if (h.turn === turn) h.turn = undefined;
     }
+    // Still in the queue slot: the next turn starts only once this one's
+    // post grace is over, so any post seen meanwhile is this turn's.
+    if (silent) await this.reportSilentTurn(h, turn);
+  }
+
+  /**
+   * A turn that ended after a refused permission or a failed tool call, with
+   * no Zulip post by the hand since it began, would otherwise leave its topic
+   * silent: one line there says what stopped it. The hand's own post may
+   * reach the spawner's event queue just after the turn ends, hence the grace;
+   * it is awaited in the turn's queue slot (ending early on the post), so no
+   * later turn — and no later turn's post — overlaps it.
+   */
+  private async reportSilentTurn(h: Hand, turn: Turn): Promise<void> {
+    const posted = () => h.lastPostAt !== undefined && h.lastPostAt >= turn.startedAt;
+    if (!posted()) {
+      await new Promise<void>((resolve) => {
+        // Not unref'd: a turn is waiting on it.
+        const timer = setTimeout(resolve, this.d.postGraceMs ?? 3000);
+        h.onPost = () => { clearTimeout(timer); resolve(); };
+      });
+      h.onPost = undefined;
+    }
+    if (h.stopping || this.hands.get(h.key) !== h || posted()) return;
+    const last = turn.setbacks.at(-1)!;
+    const more = turn.setbacks.length > 1 ? ` (+${turn.setbacks.length - 1} more — see \`peek\`)` : '';
+    const notice = silentTurnNotice(h.entry.personaName, last, more);
+    this.line(h, `— no post this turn; notice sent: ${last}`);
+    void this.d.notifier.postHome(h.entry, notice).catch((err) => log(`${h.key}: silent-turn notice failed: ${(err as Error).message}`));
   }
 
   /**
@@ -538,7 +590,7 @@ export class AgyRuntime {
    * and a notice in the hand's topic. The child and session stay alive; if
    * the turn does not end within the cancel grace it is abandoned locally.
    */
-  private watchdog(h: Hand, conn: AcpConnection, turn: { startedAt: number; lastEventAt: number }) {
+  private watchdog(h: Hand, conn: AcpConnection, turn: Turn) {
     const idleMs = this.d.cfg.agyTurnIdleMs ?? AGY_TURN_IDLE_DEFAULT_MS;
     const maxMs = this.d.cfg.agyTurnMaxMs ?? 0;
     let timer: NodeJS.Timeout | undefined;
@@ -595,15 +647,19 @@ export class AgyRuntime {
       this.flush(h);
       const id = String(update.toolCallId ?? '');
       const title = String(update.title ?? update.kind ?? 'tool');
+      const status = update.status;
       h.tools.set(id, title);
-      this.line(h, `🔧 ${title}${update.status ? ` [${String(update.status)}]` : ''}`);
+      if (status === 'failed') h.turn?.setbacks.push(`\`${toolName(title)}\` failed`);
+      this.line(h, `🔧 ${title}${status ? ` [${String(status)}]` : ''}`);
     } else if (kind === 'tool_call_update') {
       const status = update.status;
       if (status === 'completed' || status === 'failed') {
         this.flush(h);
         const id = String(update.toolCallId ?? '');
-        this.line(h, `   ↳ ${String(update.title ?? h.tools.get(id) ?? id)}: ${String(status)}`);
+        const title = String(update.title ?? h.tools.get(id) ?? id);
+        this.line(h, `   ↳ ${title}: ${String(status)}`);
         h.tools.delete(id);
+        if (status === 'failed') h.turn?.setbacks.push(`\`${toolName(title)}\` failed`);
       }
     } else if (kind === 'usage_update') {
       h.usage = Object.fromEntries(Object.entries(update).filter(([k]) => k !== 'sessionUpdate'));
@@ -628,6 +684,9 @@ export class AgyRuntime {
     log(`${h.key}: permission request "${title.slice(0, 200)}" → ${chosen ? chosen.optionId : 'cancelled'} (policy ${policy})`);
     this.flush(h);
     this.line(h, `🔐 ${title.slice(0, 200)} → ${chosen ? chosen.optionId : 'cancelled'} (policy ${policy})`);
+    if (policy !== 'allow' || !chosen) {
+      h.turn?.setbacks.push(policy === 'allow' ? `\`${toolName(title)}\` refused (agy offered no allow-once option)` : `\`${toolName(title)}\` refused by policy`);
+    }
     return chosen ? { outcome: { outcome: 'selected', optionId: chosen.optionId } } : { outcome: { outcome: 'cancelled' } };
   }
 
@@ -738,6 +797,42 @@ interface SessionResult {
 }
 
 const ABANDONED = Symbol('abandoned');
+
+/** A tool title fit for one inline code span. */
+const toolName = (title: string) => {
+  const t = title.replace(/`/g, "'").replace(/\s+/g, ' ').trim() || 'tool';
+  return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+};
+
+/** The home-topic line for a turn that ended silently after a setback. */
+export const silentTurnNotice = (personaName: string, setback: string, more = '') =>
+  `⚠️ **${personaName}** (agy) turn ended: ${setback}${more}. It posted nothing this turn — mention it to continue.`;
+
+/**
+ * `peek`'s usage figures as `key value` pairs (nested keys dotted), cut only
+ * between whole pairs: what does not fit `budget` is counted, never sliced.
+ */
+export function usageSummary(usage: unknown, budget = 120): string {
+  const pairs: string[] = [];
+  const clean = (x: string) => x.replace(/[`\r\n]+/g, ' ').trim();
+  const walk = (v: unknown, path: string) => {
+    if (v === null || v === undefined) return;
+    if (Array.isArray(v)) v.forEach((x, i) => walk(x, path ? `${path}.${i}` : String(i)));
+    else if (typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${clean(k)}` : clean(k));
+    else pairs.push(path ? `${path} ${clean(String(v))}` : clean(String(v)));
+  };
+  walk(usage, '');
+  const shown: string[] = [];
+  let length = 0;
+  for (const p of pairs) {
+    const add = (shown.length ? 2 : 0) + p.length;
+    if (length + add > budget) break;
+    shown.push(p);
+    length += add;
+  }
+  const rest = pairs.length - shown.length;
+  return [...shown, ...(rest ? [`+${rest} more`] : [])].join(', ') || '(none)';
+}
 const duration = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} min` : ms >= 60_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 100) / 10}s`);
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); t.unref?.(); });
 /** true if `p` settles within `ms`. */

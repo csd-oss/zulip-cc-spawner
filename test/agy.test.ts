@@ -6,7 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { AcpClosedError, AcpConnection, AcpError, AcpProtocolError, methodNotFound } from '../src/acp.js';
 import { SpawnerActions } from '../src/actions.js';
-import { AGY_FAILURE, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel } from '../src/agy.js';
+import { AGY_FAILURE, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
 import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel } from '../src/commands.js';
@@ -23,6 +23,7 @@ import { Registry, type BotEntry } from '../src/registry.js';
 import type { Tmux } from '../src/tmux.js';
 import { TranscriptWatcher } from '../src/transcript-watch.js';
 import type { ZulipMessage } from '../src/zulip.js';
+import { ControlState, ZulipControl } from '../src/control.js';
 import { testConfig, tmp, withHandPanes } from './helpers.js';
 
 const FAKE_AGY = resolve(import.meta.dirname, 'fixtures/fake-agy.mjs');
@@ -869,7 +870,7 @@ test('effort end to end: spawn neon-4 effort=low, effort-only and family switche
   // default = agy's default for the family (agy's default model is neon-high → carbon-high).
   assert.match(await a.run('model scout carbon-4 effort=default'), /to `gemini-4-carbon` \(agy id `gemini-4-carbon-high`\)/);
   assert.deepEqual([e.model, e.effort], ['gemini-4-carbon', undefined]);
-  assert.equal(e.personaName, '[ag-carbon-4/d] Scout');
+  assert.equal(e.personaName, '[ag-carbon-4/h] Scout', 'the name shows the effort agy resolved, not `d`');
   assert.match(await a.run('model scout effort=medium'), /to `gemini-4-carbon, effort medium` \(agy id `gemini-4-carbon-medium`\)/);
   // agy's claude ids are reachable on an agy hand (agy lists them); gpt is another engine.
   assert.match(await a.run('model scout opus-5-5 effort=high'), /to `claude-opus-5-5, effort high` \(agy id `claude-opus-5-5-high`\)/);
@@ -999,4 +1000,187 @@ test('`help spawn`/`help model` agy examples work on an agy hand', async () => {
   }
   const e = a.registry.findAlive('atlas')!;
   assert.deepEqual([e.model, e.effort], ['gemini-4-neon', 'high']);
+});
+
+test('default effort: the name shows the effort agy resolved after spawn, model and revival; "default" stays stored', async () => {
+  const s = setup();
+  const a = actionsFixture(s);
+  // agy's default is gemini-4-neon-high, so hydrogen's default resolves to its `high` variant.
+  const spawned = await a.run('spawn hydrogen-4 name=H');
+  assert.match(spawned, /^Spawned @\*\*\[ag-hydrogen-4\/h\] H\*\* \(gemini-4-hydrogen; agy id `gemini-4-hydrogen-high`\)/);
+  const e = a.registry.all()[0];
+  assert.deepEqual([e.model, e.effort, e.personaName], ['gemini-4-hydrogen', undefined, '[ag-hydrogen-4/h] H']);
+  assert.ok(e.nameAliases?.includes('[ag-hydrogen-4/d] H'), 'the provisional name stays an alias');
+  await a.runtime.idle('ag-h');
+  assert.match(await a.run('model h effort=low'), /to `gemini-4-hydrogen, effort low` \(agy id `gemini-4-hydrogen-low`\)/);
+  assert.equal(e.personaName, '[ag-hydrogen-4/low] H');
+  assert.match(await a.run('model h effort=default'), /to `gemini-4-hydrogen` \(agy id `gemini-4-hydrogen-high`\)/);
+  assert.deepEqual([e.effort, e.personaName], [undefined, '[ag-hydrogen-4/h] H']);
+  // A revival re-resolves agy's default; a name that still says `d` is corrected.
+  assert.match(await a.run('stop h'), /^Stopped/);
+  a.registry.update(a.registry.all().at(-1)!, { personaName: '[ag-hydrogen-4/d] H' });
+  const revived = await a.run('spawn hydrogen-4 name=h');
+  assert.match(revived, /^Revived \*\*\[ag-hydrogen-4\/h\] H\*\* \(gemini-4-hydrogen; agy id `gemini-4-hydrogen-high`\)/);
+  assert.equal(a.registry.findAlive('h')!.effort, undefined);
+  await a.runtime.shutdown();
+});
+
+test('default effort: agy listing no models sends the id as asked and says so; no family default is refused clearly', async () => {
+  const s = setup();
+  writeFileSync(join(s.agyHome, 'models.json'), '[]');
+  writeFileSync(join(s.agyHome, 'accept-any-model'), '');
+  const a = actionsFixture(s);
+  const out = await a.run('spawn hydrogen-4 name=H');
+  assert.match(out, /^Spawned @\*\*\[ag-hydrogen-4\/d\] H\*\* \(gemini-4-hydrogen; agy id `gemini-4-hydrogen` — agy listed no models, so this id was sent as asked and agy picks its effort\)/);
+  assert.deepEqual(s.sent('session/set_model').map((m) => m.params.modelId), ['gemini-4-hydrogen']);
+  await a.runtime.shutdown();
+  // agy's default is of another family and has no effort that family offers.
+  assert.throws(() => resolveAgyModel(['gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-neon-xhigh'], 'gemini-4-neon-xhigh', 'gemini-4-carbon'),
+    /^Error: agy reports no default effort for `gemini-4-carbon` \(its default model is `gemini-4-neon-xhigh`\), so no model was selected — pick one with effort=: low, medium$/);
+});
+
+test('peek: usage lines are whole key/value pairs, cut only between pairs, never mid-JSON', async () => {
+  assert.equal(usageSummary({ inputTokens: 1, outputTokens: 2 }), 'inputTokens 1, outputTokens 2');
+  assert.equal(usageSummary({ a: { b: 1, c: [2, 3] }, d: 'x`y\nz' }), 'a.b 1, a.c.0 2, a.c.1 3, d x y z');
+  assert.equal(usageSummary({ a: 'x'.repeat(50), b: 1, c: 2 }, 20), '+3 more');
+  assert.equal(usageSummary({ a: 1, b: 'x'.repeat(50), c: 2 }, 20), 'a 1, +2 more');
+  assert.equal(usageSummary({}), '(none)');
+  const s = setup();
+  const a = actionsFixture(s);
+  await a.run('spawn neon-4 name=scout');
+  await a.runtime.idle('ag-scout');
+  await a.runtime.prompt(a.registry.findAlive('scout')!, 'count BIGUSAGE');
+  const header = (await a.run('peek scout')).split('\n')[1];
+  const last = header.split(' · last turn ')[1];
+  assert.ok(last, header);
+  assert.match(last, /^inputTokens 123456, outputTokens 7890, totalTokens 131346, cachedReadTokens 100000, thoughtTokens 4321, (perModel\.[^,]+ \d+, )*\+\d+ more$/);
+  assert.ok(last.length <= 120 + ', +9 more'.length, last);
+  assert.doesNotMatch(header, /[{}"]|xxxx/);
+  assert.match(header, / · context used \d+, size 1000 · /);
+  await a.runtime.shutdown();
+});
+
+test('silent turn: a refused permission or failed tool with no post ends in one line in the home topic', async () => {
+  // deny: the permission is refused and the hand posts nothing.
+  const denied = setup({ agyPermission: 'deny' });
+  const rt1 = denied.runtime({ postGraceMs: 50 });
+  await start(denied, rt1);
+  await rt1.idle('ag-scout');
+  await rt1.prompt(denied.entry, 'do it PERMISSION');
+  await until(() => denied.posts.length > 0);
+  assert.deepEqual(denied.posts, ['⚠️ **[ag-gemini-4-neo/d] scout** (agy) turn ended: `Run shell: ls` refused by policy. It posted nothing this turn — mention it to continue.']);
+  assert.equal(denied.posts[0], silentTurnNotice('[ag-gemini-4-neo/d] scout', '`Run shell: ls` refused by policy'));
+  // The same, but the hand's own post arrives (even just after the turn ended): no notice.
+  const again = rt1.prompt(denied.entry, 'again PERMISSION');
+  await until(() => /turn ended[^\n]*$/.test(rt1.peek('ag-scout', 1)!.lines.join('')));
+  rt1.onMessage({ sender_id: 999 });
+  rt1.onMessage({ sender_id: denied.entry.botUserId });
+  await again;
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(denied.posts.length, 1);
+  // A turn without setbacks never posts.
+  await rt1.prompt(denied.entry, 'plain');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(denied.posts.length, 1);
+  await rt1.stop('ag-scout');
+  // allow: a failed tool call, then a refused one: the last is named, the rest counted.
+  const failed = setup();
+  const rt2 = failed.runtime({ postGraceMs: 50 });
+  await start(failed, rt2);
+  await rt2.idle('ag-scout');
+  await rt2.prompt(failed.entry, 'make FAILTOOL');
+  await until(() => failed.posts.length > 0);
+  assert.deepEqual(failed.posts, ["⚠️ **[ag-gemini-4-neo/d] scout** (agy) turn ended: `Run shell: make 'all'` failed. It posted nothing this turn — mention it to continue."]);
+  await rt2.stop('ag-scout');
+  const both = setup({ agyPermission: 'deny' });
+  const rt3 = both.runtime({ postGraceMs: 50 });
+  await start(both, rt3);
+  await rt3.idle('ag-scout');
+  // (the fake asks for the permission first, then runs the failing tool)
+  await rt3.prompt(both.entry, 'PERMISSION then FAILTOOL');
+  await until(() => both.posts.length > 0);
+  assert.equal(both.posts[0], "⚠️ **[ag-gemini-4-neo/d] scout** (agy) turn ended: `Run shell: make 'all'` failed (+1 more — see `peek`). It posted nothing this turn — mention it to continue.");
+  assert.match(rt3.peek('ag-scout', 50)!.lines.join('\n'), /— no post this turn; notice sent: `Run shell: make 'all'` failed/);
+  // A stopped hand gets no late notice.
+  const last = rt3.prompt(both.entry, 'last PERMISSION');
+  await until(() => /turn ended[^\n]*$/.test(rt3.peek('ag-scout', 1)!.lines.join('')));
+  await rt3.stop('ag-scout');
+  await last;
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(both.posts.length, 1);
+});
+
+// The real event path: Zulip events through ZulipControl into the agy wake
+// queue and the runtime, as main.ts wires them.
+function controlFixture(s: ReturnType<typeof setup>, rt: AgyRuntime, wake: CodexWake) {
+  let receiver: (r: { events: unknown[] }) => void = () => {};
+  let current = 0;
+  let seen = 0;
+  const ctrl = new ZulipControl({
+    me: async () => ({ user_id: 999, is_bot: true, full_name: 'spawner' }),
+    register: async () => ({ queue_id: 'test', last_event_id: 0 }),
+    events: async () => new Promise((r) => { receiver = r as typeof receiver; }),
+  } as never, { isHand: () => false } as never, s.notifier, s.cfg, new ControlState(join(s.dir, 'control.json')), {
+    onMessage(m) { seen++; wake.onMessage(m); rt.onMessage(m); },
+  });
+  const inject = async (sender: number, content: string) => {
+    const id = ++current;
+    receiver({ events: [{ id, type: 'message', message: { id, timestamp: Math.floor(Date.now() / 1000), type: 'stream', sender_id: sender, stream_id: 7, subject: 't', sender_full_name: 'Tester', content } }] });
+    await until(() => seen >= id);
+  };
+  return { ctrl, inject, stop() { ctrl.stop(); receiver({ events: [] }); } };
+}
+
+test('silent turn: a reply by the next queued turn does not hide the notice for the silent one before it', async () => {
+  const s = setup({ agyPermission: 'deny' });
+  // Longer than the wake queue's pause between mentions, so B could overlap A's grace.
+  const rt = s.runtime({ postGraceMs: 1500 });
+  const texts = new Map<number, string>([[1, 'A PERMISSION'], [2, 'B WAIT200']]);
+  const wake = new CodexWake(s.registry, s.notifier, async (_e, id) => ({
+    id, type: 'stream', stream_id: 7, subject: 't', sender_id: 1, sender_full_name: 'Tester', content: texts.get(id), flags: ['mentioned'],
+  } as ZulipMessage), (e, msg) => rt.prompt(e, msg), undefined, undefined, 'agy');
+  const c = controlFixture(s, rt, wake);
+  await c.ctrl.start();
+  try {
+    await start(s, rt);
+    s.registry.update(s.entry, { sessionId: 'sess-1' });
+    await rt.idle('ag-scout');
+    // A is refused and posts nothing; B is clean and replies while it runs.
+    await c.inject(1, 'A PERMISSION');
+    await c.inject(1, 'B WAIT200');
+    await until(() => s.log().some((l) => l.ev === 'prompt-start' && l.text?.endsWith('B WAIT200')));
+    await c.inject(s.entry.botUserId, 'a reply');
+    await wake.drain();
+    await until(() => s.posts.length > 0, 4000);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(s.posts.length, 1, 'A was silent; B posting must not suppress its notice');
+    assert.match(s.posts[0], /`Run shell: ls` refused by policy/);
+    // B started only after A's grace.
+    const ends = s.log().filter((l) => l.ev === 'prompt-end' || l.ev === 'prompt-start');
+    const aEnd = ends.find((l) => l.ev === 'prompt-end' && l.text?.endsWith('A PERMISSION'))!;
+    const bStart = ends.find((l) => l.ev === 'prompt-start' && l.text?.endsWith('B WAIT200'))!;
+    assert.ok((bStart as { t: number }).t - (aEnd as { t: number }).t >= 1400, 'B waited out A\'s grace');
+  } finally { c.stop(); }
+  // The hand's own post ends the grace at once: the next turn is not held up.
+  const t0 = Date.now();
+  const p = rt.prompt(s.entry, 'again PERMISSION');
+  await until(() => /turn ended[^\n]*$/.test(rt.peek('ag-scout', 1)!.lines.join('')));
+  rt.onMessage({ sender_id: s.entry.botUserId });
+  await p;
+  assert.ok(Date.now() - t0 < 1200, 'released by the post, not the grace');
+  assert.equal(s.posts.length, 1);
+  await rt.stop('ag-scout');
+});
+
+test('silent turn: a refusal in the turn after an abandoned one still gets its notice', async () => {
+  const s = setup({ agyPermission: 'deny', agyTurnIdleMs: 200 });
+  const rt = s.runtime({ cancelGraceMs: 30, postGraceMs: 30 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  await rt.prompt(s.entry, 'A HANG');
+  await rt.prompt(s.entry, 'B PERMISSION');
+  assert.match(rt.peek('ag-scout', 50)!.lines.join('\n'), /opt-reject-once/);
+  assert.equal(s.posts.length, 2, 'A\'s watchdog notice, then B\'s refusal notice');
+  assert.match(s.posts[1], /turn ended: `Run shell: ls` refused by policy\. It posted nothing this turn/);
+  await rt.stop('ag-scout');
 });
