@@ -254,6 +254,20 @@ names `neon-4`, `carbon-4`, `hydrogen-4` select agy (Antigravity, see
 with `engine=codex|claude|agy`. Codex hands are named `[cx-<model>] <name>`, agy
 hands `[ag-<model>/<effort>] <name>`.
 
+A Claude-selected id is passed to Claude Code as given — new families,
+regional provider prefixes (`us-gov.anthropic.…`) and opaque inference-profile
+ids or ARNs included — unless it clearly names another engine's model. Then
+`spawn` and `model` refuse it before anything starts, with that engine's name
+as a hint: an agy family (`claude-neon-4` → `neon-4`; learned families too) or
+a Codex/OpenAI one (`gpt`, `o3`, `sol`/`terra`/`luna`/`astra` →
+`gpt-6.2-sol`, …). To send such an id to Claude anyway, add `engine=claude`
+(`spawn <id> engine=claude`, `model <hand> <id> engine=claude`); stop and
+reaper notices for such a hand name that revival. The Claude CLI reports no
+model back at launch, so Claude spawn, revive and `model` replies say the model
+is as requested and unverified; a wrong id shows at its first reply. When
+startup only warns, the reply names the model that was sent as requested and
+not confirmed, and says which model the registry kept.
+
 Thin-portal rule: pass through what the CLI accepts or rejects loudly; refuse only to prevent a silent downgrade, never impose guessed limits.
 
 All Codex models accept the portal vocabulary `minimal`, `low`, `medium`, `high`,
@@ -637,7 +651,8 @@ agy encodes effort in its model ids: agy 1.5.21 lists
 - **agy's `claude-*` ids** are reachable only through agy explicitly:
   `spawn opus-5-5 engine=agy effort=high` (or `spawn claude-opus-5-5-high
   engine=agy`) runs agy on `claude-opus-5-5-high`; without `engine=agy` those
-  names start a Claude Code hand. On a running agy hand,
+  names start a Claude Code hand (`claude-opus-5-5-high` is sent to Claude
+  Code as given, unverified). On a running agy hand,
   `model <hand> opus-5-5 effort=high` switches to it because agy lists it.
 - `session/set_model {sessionId, modelId: "gemini-4-neon-low"}` was verified
   live against agy 1.5.21 (returns `{}`, the next prompt works). agy's

@@ -1276,3 +1276,93 @@ test('every `help model` example for a Claude or Codex hand works on that engine
   }
   assert.ok(examples.some((x) => x.startsWith('model atlas ')), 'an agy example');
 });
+
+test('Claude spawn: an id naming an agy model is refused before any launch, with the agy hint', async () => {
+  const f = fixture();
+  const reply = (await f.run('spawn claude-neon-4 name=x effort=medium')).content;
+  assert.match(reply, /^`claude-neon-4` names an agy model, not a Claude one — did you mean `neon-4` \(agy\)\? To use it on Claude anyway, add `engine=claude`\./);
+  assert.equal(f.launches.length, 0); assert.equal(f.registry.all().length, 0); assert.deepEqual(f.renames, []);
+});
+
+test('Claude spawn and revive say the model is as requested and unverified', async () => {
+  const f = fixture();
+  const spawned = (await f.run('spawn opus-5-5 name=fresh effort=medium')).content;
+  assert.match(spawned, /^Spawned @\*\*\[cc-opus-5-5\/med\] fresh\*\* \(claude-opus-5-5, effort medium — model as requested, unverified\) in tmux `cc-fresh`/);
+  assert.equal(f.launches[0].model, 'claude-opus-5-5');
+
+  const g = fixture(); g.prior();
+  assert.match((await g.run('spawn sonnet-5-5 name=scout')).content, /^Revived \*\*\[cc-sonnet-5-5\] Scout\*\* \(claude-sonnet-5-5, effort high — model as requested, unverified\) in tmux/);
+});
+
+test('engine=claude launches a Claude id naming an agy model as given, and the reply says so', async () => {
+  const f = fixture();
+  const reply = (await f.run('spawn claude-neon-4 name=x effort=medium engine=claude')).content;
+  assert.match(reply, /^Spawned @\*\*\[cc-neon-4\/med\] x\*\* \(claude-neon-4, effort medium — model as requested, unverified; it names another engine's model \(`engine=claude`\)\)/);
+  assert.equal(f.launches[0].model, 'claude-neon-4'); assert.equal(f.launches[0].effort, 'medium');
+  const e = f.registry.alive()[0];
+  assert.equal(e.engine, 'claude');
+  f.state.running = true;
+  // Stopping it names the revival that is not refused.
+  assert.match((await f.run('stop x')).content, /`spawn claude-neon-4 name=x engine=claude` revives it/);
+  assert.match((await f.run('spawn claude-neon-4 name=x')).content, /names an agy model, not a Claude one/);
+  assert.equal(f.launches.length, 1);
+  // Same identity again (the fake writes no transcript, so it starts fresh).
+  assert.match((await f.run('spawn claude-neon-4 name=x engine=claude')).content, /^Spawned @\*\*\[cc-neon-4\/med\] x\*\* \(claude-neon-4, effort medium — model as requested, unverified; it names another engine's model/);
+  assert.equal(f.launches.length, 2); assert.equal(f.launches[1].tmuxSession, 'cc-x'); assert.equal(f.launches[1].model, 'claude-neon-4');
+});
+
+test('model <claude hand> <id>: ids naming an agy model are refused without touching the pane; engine=claude switches', async () => {
+  const f = live();
+  const refused = (await f.run('model scout claude-neon-4')).content;
+  assert.equal(refused, '`claude-neon-4` names an agy model, not a Claude one — did you mean `neon-4` (agy)? To use it on Claude anyway, use `model scout claude-neon-4 engine=claude`. Nothing was changed.');
+  assert.deepEqual(f.texts, []); assert.deepEqual(f.keys, []); assert.equal(f.e.model, 'claude-sonnet-5-5');
+
+  f.state.panes = ['? for shortcuts', '⎿  Set model to claude-neon-4'];
+  const forced = (await f.run('model scout claude-neon-4 engine=claude')).content;
+  assert.match(forced, /^Changed \*\*\[cc-neon-4\/h\] Scout\*\* to `claude-neon-4, effort high` \(model as requested, unverified; it names another engine's model \(`engine=claude`\)\) without stopping/);
+  assert.deepEqual(f.texts, ['/model claude-neon-4']); assert.equal(f.e.model, 'claude-neon-4');
+});
+
+test('model <claude hand> <known id>: switch reply says the model is unverified', async () => {
+  const f = live();
+  assert.match((await f.run('model scout opus-5-5')).content, /^Changed \*\*\[cc-opus-5-5\/h\] Scout\*\* to `claude-opus-5-5, effort high` \(model as requested, unverified\) without stopping; same session and workdir\.$/);
+});
+
+test('model <claude hand> <new Claude id>: a family the portal does not know is switched to as given', async () => {
+  const f = live();
+  f.state.panes = ['? for shortcuts', '⎿  Set model to claude-mythos-5-2'];
+  assert.match((await f.run('model scout claude-mythos-5-2')).content, /^Changed \*\*\[cc-mythos-5-2\/h\] Scout\*\* to `claude-mythos-5-2, effort high` \(model as requested, unverified\) without stopping/);
+  assert.deepEqual(f.texts, ['/model claude-mythos-5-2']); assert.equal(f.e.model, 'claude-mythos-5-2');
+});
+
+test('Claude spawn: new families and provider forms launch as given', async () => {
+  for (const id of ['claude-mythos-5-2', 'us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0', 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opus-prod']) {
+    const f = fixture();
+    assert.match((await f.run(`spawn ${id} name=x`)).content, /^Spawned @.*model as requested, unverified\)/, id);
+    assert.equal(f.launches[0].model, id);
+  }
+});
+
+test('startup warning on a model-changing revival: the reply names what was sent, not the kept registry model', async () => {
+  const f = fixture();
+  f.prior({ model: 'claude-neon-4', effort: 'high', engine: 'claude', personaName: '[cc-neon-4/h] Scout' });
+  f.state.warning = 'startup not confirmed';
+  const reply = (await f.run('spawn fable-5-3 name=scout')).content;
+  assert.equal(f.launches.at(-1)!.model, 'claude-fable-5-3');
+  // The registry and name keep the old model…
+  const e = f.registry.all().at(-1)!;
+  assert.equal(e.model, 'claude-neon-4'); assert.equal(e.personaName, '[cc-neon-4/h] Scout'); assert.deepEqual(f.renames, []);
+  // …and the reply says so, never presenting it as the requested model.
+  assert.match(reply, /^Revived \*\*\[cc-neon-4\/h\] Scout\*\* \(claude-fable-5-3, effort high requested, not confirmed\) in tmux/);
+  assert.doesNotMatch(reply, /claude-neon-4, effort high — model as requested/);
+  assert.doesNotMatch(reply, /as requested/);
+  assert.match(reply, /\n⚠️ startup not confirmed\n⚠️ Model\/effort switch not confirmed: `claude-fable-5-3, effort high` was sent, but the registry keeps `claude-neon-4, effort high` and the bot display name is unchanged\. Inspect with `peek`\.$/);
+});
+
+test('startup warning without a model change: requested and kept are the same model, still not confirmed', async () => {
+  const f = fixture(); f.prior();
+  f.state.warning = 'startup not confirmed';
+  const reply = (await f.run('spawn sonnet-5-5 name=scout')).content;
+  assert.match(reply, /^Revived \*\*\[cc-sonnet-5-5\] Scout\*\* \(claude-sonnet-5-5, effort high requested, not confirmed\) in tmux/);
+  assert.doesNotMatch(reply, /as requested|switch not confirmed/);
+});

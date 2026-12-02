@@ -4,7 +4,7 @@
  * Text grammar, over the message body with leading @-mentions stripped:
  *   spawn <model> [name=<friendly>] [effort=<level>]
  *   rename <hand> <new-friendly-name>
- *   model <hand> [<model>] [effort=<level>]
+ *   model <hand> [<model>] [effort=<level>] [engine=claude]
  *   models                (also: help models)
  *   list [stopped]
  *   delete <hand> [confirm]
@@ -20,7 +20,8 @@
  */
 export type Command =
   | { kind: 'spawn'; model: string; friendly?: string; effort?: string; engine?: 'claude' | 'codex' | 'agy' }
-  | { kind: 'model'; target: string; model?: string; effort?: string }
+  /** `anyClaudeId` (`engine=claude`): a Claude hand takes an id that names another engine's model. */
+  | { kind: 'model'; target: string; model?: string; effort?: string; anyClaudeId?: boolean }
   | { kind: 'rename'; target: string; friendly: string }
   | { kind: 'models' }
   | { kind: 'list'; stopped?: boolean; bySize?: boolean; creator?: 'mine' | 'unknown' | number }
@@ -160,7 +161,7 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
   { label: 'Opus 4.6 / remaining Sonnet 4.x', engine: 'claude',
     matches: (id) => NO_ULTRACODE_RE.test(id),
     efforts: EFFORT_LEVELS.filter((e) => !['xhigh', 'ultracode'].includes(e)) },
-  { label: 'Other Claude/full ids', engine: 'claude', matches: () => true, efforts: EFFORT_LEVELS },
+  { label: 'Other Claude/full ids (one naming an agy or Codex model only with engine=claude)', engine: 'claude', matches: () => true, efforts: EFFORT_LEVELS },
 ];
 
 export function modelCapability(model: string, engine?: Engine): ModelCapability {
@@ -271,6 +272,57 @@ export function resolveModel(model: string): string {
   const parsed = parseFamilyVersion(model);
   if (!parsed || 'error' in parsed) return model;
   return MODEL_ALIASES[parsed.key] ?? `claude-${parsed.key}`;
+}
+
+// A Claude-routed id is passed on as given (Claude Code reports no model back,
+// and new families, regional provider prefixes and opaque inference-profile ids
+// keep appearing) unless it clearly names another engine's model: an agy family
+// (`claude-neon-4`) or a Codex/OpenAI one (`gpt`, `o3`, `…-sol`). Those are
+// refused with the matching short name; `engine=claude` takes them anyway.
+const CODEX_FAMILIES = ['sol', 'terra', 'luna', 'astra'];
+const GPT_WORD_RE = /(?:^|[^a-z])gpt(?![a-z])(?:[-.]?(\d+(?:\.\d+)?))?/;
+const O_SERIES_RE = /(?:^|[^a-z0-9])(o\d+)(?![a-z0-9])/;
+const CODEX_FAMILY_RE = new RegExp(`(?:^|[^a-z0-9.])(?:(\\d+(?:[.-]\\d+)?)[-.])?(${CODEX_FAMILIES.join('|')})(?![a-z])`);
+
+/** Why a Claude-routed id is refused: it names an agy or Codex model. The
+ *  hint is that engine's own name for it (`claude-neon-4` → `neon-4`). */
+export function nonClaudeModelError(model: string): string | undefined {
+  const lower = model.toLowerCase();
+  const refuse = (what: string, hint: string) =>
+    `\`${model}\` names ${what} model, not a Claude one — ${hint} To use it on Claude anyway, add \`engine=claude\`.`;
+  for (const family of agyShortFamilies()) {
+    const m = lower.match(new RegExp(`(?:^|[^a-z])${family}(?:[-.]?(\\d+))?(?![a-z])`));
+    if (!m) continue;
+    const short = m[1] ? `${family}-${m[1]}` : agyShortNames().find((n) => n.startsWith(`${family}-`)) ?? `${family}-4`;
+    return refuse('an agy', `did you mean \`${short}\` (agy)?`);
+  }
+  const codex = listedCodexModels();
+  const gpt = lower.match(GPT_WORD_RE);
+  const family = lower.match(CODEX_FAMILY_RE);
+  if (gpt || family) {
+    const version = gpt?.[1] ?? family?.[1]?.replace('-', '.');
+    const fam = family?.[2];
+    const guess = codex.find((c) => (!fam || c.endsWith(`-${fam}`)) && (!version || new RegExp(`^gpt-${version.replace('.', '\\.')}(?!\\d)`).test(c)))
+      ?? codex.find((c) => !fam || c.endsWith(`-${fam}`)) ?? codex[0];
+    return refuse('a Codex', `did you mean \`${guess}\` (Codex)?`);
+  }
+  const o = lower.match(O_SERIES_RE);
+  if (o) return refuse('an OpenAI', `Codex models are \`${ENGINE_PREFIX.codex}…\` (see \`models\`), or add \`engine=codex\`.`);
+  return undefined;
+}
+
+/** Codex models the capability table names (the catch-all row excluded), newest first. */
+export function listedCodexModels(): string[] {
+  return MODEL_CAPABILITIES.filter((r) => r.engine === 'codex' && r.label.startsWith(ENGINE_PREFIX.codex)).map((r) => r.label);
+}
+
+/** The `spawn` that revives a stopped hand on its own engine: `engine=` is
+ *  added when the saved model alone would route elsewhere or be refused. */
+export function reviveCommand(model: string, engine: Engine | undefined, target: string): string {
+  const base = `spawn ${model} name=${target}`;
+  const own = engine ?? modelCapability(model).engine;
+  const parsed = parseCommand(base);
+  return parsed.kind === 'spawn' && modelCapability(parsed.model).engine === own ? base : `${base} engine=${own}`;
 }
 
 export function isBareFamilyAlias(model: string): boolean {
@@ -424,14 +476,22 @@ function parseVerb(body: string): Command {
         }
       }
       const command = buildSpawnCommand(model, friendly, effort, engine);
-      return command.kind === 'spawn' && engine ? { ...command, engine } : command;
+      if (command.kind !== 'spawn') return command;
+      // Only an inferred Claude engine checks the id; `engine=claude` takes it as given.
+      if (!engine && modelCapability(command.model).engine === 'claude') {
+        const unknown = nonClaudeModelError(command.model);
+        if (unknown) return { kind: 'help', error: unknown };
+      }
+      return engine ? { ...command, engine } : command;
     }
     case 'model': {
       if (!tokens[1]) return { kind: 'help', error: 'model needs a hand — `model <hand> [<model>] [effort=...]`' };
       let model: string | undefined;
       let effort: string | undefined;
+      let anyClaudeId = false;
       for (const token of tokens.slice(2)) {
         if (token.startsWith('effort=') && effort === undefined) effort = token.slice(7).toLowerCase();
+        else if (token === 'engine=claude' && !anyClaudeId) anyClaudeId = true;
         else if (!model && MODEL_RE.test(token) && !token.includes('=')) model = token;
         else return { kind: 'help', error: `unexpected token \`${token}\`` };
       }
@@ -443,7 +503,8 @@ function parseVerb(body: string): Command {
       } else if (effort !== undefined && ![...EFFORT_LEVELS, ...CODEX_EFFORTS, EFFORT_DEFAULT].includes(effort)) {
         return { kind: 'help', error: 'unknown effort level' };
       }
-      return { kind: 'model', target: tokens[1], model, effort };
+      if (anyClaudeId && !model) return { kind: 'help', error: '`engine=claude` goes with a model — `model <hand> <model> engine=claude`' };
+      return { kind: 'model', target: tokens[1], model, effort, ...(anyClaudeId ? { anyClaudeId } : {}) };
     }
     case 'rename': {
       if (!tokens[1] || !tokens[2]) return { kind: 'help', error: 'rename needs a hand and a new name — `rename <hand> <new-friendly-name>`' };

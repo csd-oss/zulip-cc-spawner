@@ -27,6 +27,8 @@ import {
   buildAnswerCommand,
   effortError,
   resolveModel,
+  nonClaudeModelError,
+  reviveCommand,
   splitAgyModel,
   modelSlug,
   modelsListing,
@@ -461,12 +463,15 @@ export class SpawnerActions {
           modelWarning = await this.renameModel(entry);
         }
       } else if (modelChange || prior && prior.effort !== effort) {
-        modelWarning = '\n⚠️ Model/effort switch not confirmed; registry model/effort and bot display name kept. Inspect with `peek`.';
+        modelWarning = `\n⚠️ Model/effort switch not confirmed: \`${modelLabel({ model: cmd.model, effort })}\` was sent, but the registry keeps \`${modelLabel(entry)}\` and the bot display name is unchanged. Inspect with \`peek\`.`;
       }
       this.d.codexWake?.ready(entry);
       this.d.agyWake?.ready(entry);
 
-      const label = modelLabel(entry) + (engine === 'agy' ? this.agyIdNote(entry) : '');
+      // On a startup warning the registry keeps the old model: name what was sent instead.
+      const label = result.warning
+        ? `${modelLabel({ model: cmd.model, effort })} requested, not confirmed` + (engine === 'agy' ? this.agyIdNote(entry) : '')
+        : modelLabel(entry) + (engine === 'agy' ? this.agyIdNote(entry) : engine === 'claude' ? ` — ${this.claudeModelNote(entry.model)}` : '');
       const runsIn = engine === 'agy' ? `agy acp process \`${shortName}\`` : `tmux \`${shortName}\``;
       const note = (result.warning ? `\n⚠️ ${result.warning}` : '') + modelWarning;
       if (canResume) {
@@ -582,6 +587,12 @@ export class SpawnerActions {
     return modelDisplayName(entry, entry.model, (id && splitAgyModel(id).effort) || entry.effort);
   }
 
+  /** Claude reads no model back at launch or on `/model`: the CLI takes the
+   *  id as given and only its first reply would fail on a bad one. */
+  private claudeModelNote(model: string): string {
+    return `model as requested, unverified${nonClaudeModelError(model) ? '; it names another engine\'s model (`engine=claude`)' : ''}`;
+  }
+
   /** `; agy id …` for replies, saying so when agy listed no models and the
    *  id was therefore sent as asked, with agy choosing the effort. */
   private agyIdNote(entry: BotEntry, id = this.d.agy?.modelId(entry.tmuxSession)): string {
@@ -610,6 +621,11 @@ export class SpawnerActions {
   private async model(inv: Invocation, cmd: Command & { kind: 'model' }): Promise<string> {
     const entry = this.d.registry.findAlive(cmd.target);
     if (!entry) return `No running hand matches \`${cmd.target}\` — try \`list\`.`;
+    // Menu answers come from the CLI's own list and skip this check.
+    if (cmd.model && !cmd.anyClaudeId && (entry.engine ?? inferEngine(entry.model)) === 'claude' && inferEngine(cmd.model) === 'claude') {
+      const unknown = nonClaudeModelError(cmd.model);
+      if (unknown) return `${unknown.replace('add `engine=claude`', `use \`model ${this.d.registry.commandTarget(entry)} ${cmd.model} engine=claude\``)} Nothing was changed.`;
+    }
     return this.modelEntry(inv, entry, cmd);
   }
 
@@ -643,7 +659,9 @@ export class SpawnerActions {
       }
       this.d.registry.update(entry, { model: result.model, effort: engine === 'codex' ? result.effort : entry.effort });
       const warning = await this.renameModel(entry);
-      return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\` without stopping; same session and workdir.${warning}`;
+      // Claude echoes the id it was given; whether the model exists shows at its next reply.
+      const unverified = engine === 'claude' ? ` (${this.claudeModelNote(entry.model)})` : '';
+      return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\`${unverified} without stopping; same session and workdir.${warning}`;
     } catch (err) {
       return `Could not change **${entry.personaName}**'s model: ${(err as Error).message}. No model/name update recorded.`;
     }
@@ -870,7 +888,7 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
       return `Could not stop **${entry.personaName}**: ${(err as Error).message} — it is still registered as running.`;
     }
     this.d.registry.update(entry, { status: 'reaped', endReason: `stopped by ${inv.invoker.name} (${inv.invoker.userId})` });
-    return `Stopped **${entry.personaName}**. Identity and conversation kept — \`spawn ${entry.model} name=${this.d.registry.commandTarget(entry)}\` revives it.`;
+    return `Stopped **${entry.personaName}**. Identity and conversation kept — \`${reviveCommand(entry.model, entry.engine, this.d.registry.commandTarget(entry))}\` revives it.`;
   }
 
   /** Private by default; explicit here uses the ordinary invocation reply route. */

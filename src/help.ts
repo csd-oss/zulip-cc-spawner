@@ -18,6 +18,7 @@ import {
   PEEK_DEFAULT_LINES,
   PEEK_MAX_LINES,
   agyShortNames,
+  listedCodexModels,
   resolveAgyShortName,
 } from './commands.js';
 
@@ -45,7 +46,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
       'Model: a model name such as `opus-5-5`, `gpt-6.2-sol` or `neon-4` — see `help engines`.',
       'Name: 1–24 letters, digits or `-`. Without one you get a random name.',
       'Effort: how hard it thinks; kept when the hand comes back. `effort=default` clears it.',
-      'Engine: `claude`, `codex` or `agy`. Normally the model name picks it.',
+      'Engine: `claude`, `codex` or `agy`. Normally the model name picks it. A Claude id that names an agy or Codex model (`claude-neon-4`) is refused; `engine=claude` launches it anyway.',
       'Spawn from a stream topic, not a DM: that topic becomes the hand\'s home.',
       'A stopped hand\'s name (or its target from `list stopped`) brings it back here, with its conversation if that is still saved. You may give a new model of the same engine.',
     ],
@@ -91,7 +92,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     summary: 'switch a running hand\'s model without restarting it',
     usage: 'model <name> [<model>] [effort=<level>]',
     details: [
-      'Claude: the model switches live. Effort does not: `stop`, then `spawn <model> name=<name> effort=<level>`.',
+      'Claude: the model switches live (an id naming an agy or Codex model needs `engine=claude`). Effort does not: `stop`, then `spawn <model> name=<name> effort=<level>`.',
       'Codex: model and effort switch live. `effort=` alone posts the model menu: `answer` with a number.',
       'agy: model and effort switch live. `effort=` alone keeps the model family.',
       'With neither: shows the models it can switch to.',
@@ -208,10 +209,7 @@ export function commandPage(c: CommandHelp): string {
   ].join('\n');
 }
 
-/** Codex models the capability table names (the catch-all row excluded). */
-export function listedCodexModels(): string[] {
-  return MODEL_CAPABILITIES.filter((r) => r.engine === 'codex' && r.label.startsWith(ENGINE_PREFIX.codex)).map((r) => r.label);
-}
+export { listedCodexModels };
 
 export function enginesHelp(): string {
   const efforts = (list: readonly string[]) => [...list, EFFORT_DEFAULT].join(', ');
@@ -220,7 +218,7 @@ export function enginesHelp(): string {
   return [
     '**Engines** — the model name picks one. Force it with `engine=claude`, `engine=codex` or `engine=agy`.',
     '',
-    '**Claude** — Claude names, and any name not matched below',
+    '**Claude** — Claude names, and any name not matched below; one naming an agy or Codex model needs `engine=claude`',
     '',
     `- Names: ${Object.keys(MODEL_ALIASES).map(code).join(', ')}, or a full id like ${code(Object.values(MODEL_ALIASES)[0])}`,
     `- Effort: ${efforts(EFFORT_LEVELS)}`,

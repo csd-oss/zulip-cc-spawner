@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelSlug, parseCommand, resolveModel, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES } from '../src/commands.js';
-import { enginesHelp } from '../src/help.js';
+import { modelSlug, parseCommand, resolveModel, reviveCommand, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES } from '../src/commands.js';
+import { enginesHelp, helpReply } from '../src/help.js';
 import { startsWithMention } from '../src/control.js';
 
 test('spawn resolves explicit model aliases and options', () => {
@@ -271,3 +271,75 @@ test('show takes an optional hand; request and refresh are the same command', ()
   // "show scout the door" in a conversational message is not a command.
   assert.equal(parseCommand('show scout the door').kind, 'help');
 });
+
+test('Claude-routed ids pass as given unless they name an agy or Codex model; engine=claude overrides', () => {
+  const spawnOf = (text: string) => parseCommand(text) as { kind: string; model?: string; engine?: string; error?: string };
+  // Passed on unchanged: short names, full/dated/older ids, new families, any provider form.
+  for (const [text, model] of [
+    ['spawn opus-5-5', 'claude-opus-5-5'], ['spawn fable-5-3', 'claude-fable-5-3'], ['spawn claude-sonnet-5-5', 'claude-sonnet-5-5'],
+    ['spawn claude-sonnet-4-5-20250929', 'claude-sonnet-4-5-20250929'], ['spawn claude-3-5-sonnet-20241022', 'claude-3-5-sonnet-20241022'],
+    ['spawn claude-3-opus', 'claude-3-opus'], ['spawn claude-3-7-sonnet-latest', 'claude-3-7-sonnet-latest'],
+    ['spawn claude-mythos-5-2', 'claude-mythos-5-2'], ['spawn global.anthropic.claude-mythos-5-2', 'global.anthropic.claude-mythos-5-2'],
+    ['spawn us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0', 'us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0'],
+    ['spawn us.anthropic.claude-opus-4-8', 'us.anthropic.claude-opus-4-8'], ['spawn anthropic.claude-sonnet-4-5-20250929-v1:0', 'anthropic.claude-sonnet-4-5-20250929-v1:0'],
+    ['spawn claude-opus-4-1@20250805', 'claude-opus-4-1@20250805'],
+    ['spawn arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5-v1:0', 'arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5-v1:0'],
+    ['spawn arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opus-prod', 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opus-prod'],
+    ['spawn arn:aws:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6', 'arn:aws:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6'],
+    ['spawn claude-opus-5-5-high', 'claude-opus-5-5-high'], ['spawn claude-mystery-7', 'claude-mystery-7'], ['spawn claude-opus', 'claude-opus'],
+    ['spawn solace-1', 'solace-1'], ['spawn claude-console-2', 'claude-console-2'],
+  ]) {
+    const cmd = spawnOf(text);
+    assert.equal(cmd.kind, 'spawn', `${text}: ${cmd.error}`);
+    assert.equal(cmd.model, model, text);
+    assert.equal(cmd.engine, undefined, text);
+  }
+  // agy and Codex routing are untouched by the check.
+  assert.equal(spawnOf('spawn neon-4').kind, 'spawn');
+  assert.equal(spawnOf('spawn gpt-unknown').kind, 'spawn');
+
+  const reply = (text: string) => helpReplyOf(text);
+  // The reported case keeps its agy hint.
+  assert.equal(reply('spawn claude-neon-4 name=x effort=medium'),
+    '`claude-neon-4` names an agy model, not a Claude one — did you mean `neon-4` (agy)? To use it on Claude anyway, add `engine=claude`. — see `help spawn`');
+  assert.match(reply('spawn claude-carbon name=x'), /names an agy model, not a Claude one — did you mean `carbon-4` \(agy\)\?/);
+  assert.match(reply('spawn hydrogen5-claude'), /did you mean `hydrogen-5` \(agy\)\?/);
+  assert.match(reply('spawn us.anthropic.claude-neon-4-v1:0'), /did you mean `neon-4` \(agy\)\?/);
+  // Codex/OpenAI families: the Codex name as the hint.
+  assert.match(reply('spawn claude-gpt-6.2-sol'), /^`claude-gpt-6\.2-sol` names a Codex model, not a Claude one — did you mean `gpt-6\.2-sol` \(Codex\)\? To use it on Claude anyway, add `engine=claude`\./);
+  assert.match(reply('spawn claude-6.1-terra'), /did you mean `gpt-6\.1-terra` \(Codex\)\?/);
+  assert.match(reply('spawn luna-6'), /did you mean `gpt-6-luna` \(Codex\)\?/);
+  assert.match(reply('spawn claude-astra'), /did you mean `gpt-6\.2-astra` \(Codex\)\?/);
+  assert.match(reply('spawn openai.gpt5'), /names a Codex model.*did you mean `gpt-5\.6-sol` \(Codex\)\?/);
+  assert.match(reply('spawn claude-gpt-5.5'), /did you mean `gpt-5\.5` \(Codex\)\?/);
+  assert.match(reply('spawn o3'), /^`o3` names an OpenAI model, not a Claude one — Codex models are `gpt-…` \(see `models`\), or add `engine=codex`\. To use it on Claude anyway, add `engine=claude`\./);
+  assert.match(reply('spawn o4-mini'), /names an OpenAI model/);
+
+  // The override: taken as given, on Claude.
+  assert.deepEqual(parseCommand('spawn claude-neon-4 name=x effort=medium engine=claude'),
+    { kind: 'spawn', model: 'claude-neon-4', friendly: 'x', effort: 'medium', engine: 'claude' });
+  assert.deepEqual(parseCommand('spawn o3 engine=claude'), { kind: 'spawn', model: 'o3', friendly: undefined, effort: undefined, engine: 'claude' });
+
+  // model <hand> <id>: the parser keeps the id (the hand's engine decides), and takes engine=claude.
+  assert.deepEqual(parseCommand('model scout claude-neon-4'), { kind: 'model', target: 'scout', model: 'claude-neon-4', effort: undefined });
+  assert.deepEqual(parseCommand('model scout claude-neon-4 engine=claude'), { kind: 'model', target: 'scout', model: 'claude-neon-4', effort: undefined, anyClaudeId: true });
+  assert.match(reply('model scout engine=claude'), /`engine=claude` goes with a model/);
+  assert.match(reply('model scout x engine=codex'), /unexpected token `engine=codex`/);
+});
+
+test('reviveCommand adds engine= only when the saved model alone would be refused or route elsewhere', () => {
+  assert.equal(reviveCommand('claude-opus-5-5', undefined, 'scout'), 'spawn claude-opus-5-5 name=scout');
+  assert.equal(reviveCommand('claude-mythos-5-2', 'claude', 'scout'), 'spawn claude-mythos-5-2 name=scout');
+  assert.equal(reviveCommand('claude-neon-4', 'claude', 'scout'), 'spawn claude-neon-4 name=scout engine=claude');
+  assert.equal(reviveCommand('claude-neon-4', undefined, 'hand:x'), 'spawn claude-neon-4 name=hand:x engine=claude');
+  assert.equal(reviveCommand('gpt-6-sol', 'codex', 'scout'), 'spawn gpt-6-sol name=scout');
+  assert.equal(reviveCommand('gemini-4-neon', 'agy', 'scout'), 'spawn gemini-4-neon name=scout');
+  assert.equal(reviveCommand('claude-opus-5-5-high', 'agy', 'scout'), 'spawn claude-opus-5-5-high name=scout engine=agy');
+  assert.equal(reviveCommand('my-model', 'codex', 'scout'), 'spawn my-model name=scout engine=codex');
+});
+
+function helpReplyOf(text: string): string {
+  const cmd = parseCommand(text);
+  assert.equal(cmd.kind, 'help', text);
+  return helpReply(cmd as Extract<typeof cmd, { kind: 'help' }>);
+}

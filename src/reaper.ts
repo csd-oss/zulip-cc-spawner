@@ -13,6 +13,7 @@
  */
 import type { SpawnerConfig } from './config.js';
 import { isPlausibleMessageTime } from './activity-time.js';
+import { reviveCommand } from './commands.js';
 import type { Notifier } from './notifier.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
@@ -107,7 +108,7 @@ export class Reaper {
     if (!this.agy?.owns(entry) && !(await this.tmux.hasSession(entry.tmuxSession))) {
       log(`${entry.personaName}: session died`);
       this.registry.update(entry, { status: 'reaped', endReason: 'died' });
-      await this.notifier.postHome(entry, `${entry.personaName} exited on its own (tmux session gone). \`spawn ${entry.model} name=${this.registry.commandTarget(entry)}\` revives the same identity and conversation.`);
+      await this.notifier.postHome(entry, `${entry.personaName} exited on its own (tmux session gone). \`${reviveCommand(entry.model, entry.engine, this.registry.commandTarget(entry))}\` revives the same identity and conversation.`);
       return;
     }
 
@@ -137,7 +138,7 @@ export class Reaper {
 
     const idle = formatDuration(Date.now() - last);
     log(`${entry.personaName}: idle ${idle} — reaping`);
-    await this.notifier.postHome(entry, `Reaping ${entry.personaName} — no public activity for ~${idle}. Its identity and conversation are kept; \`spawn ${entry.model} name=${this.registry.commandTarget(entry)}\` revives it.`);
+    await this.notifier.postHome(entry, `Reaping ${entry.personaName} — no public activity for ~${idle}. Its identity and conversation are kept; \`${reviveCommand(entry.model, entry.engine, this.registry.commandTarget(entry))}\` revives it.`);
     if (this.agy?.owns(entry)) await this.agy.stop(entry.tmuxSession);
     else await this.tmux.killSession(entry.tmuxSession);
     this.registry.update(entry, { status: 'reaped', endReason: 'reaped-idle' });

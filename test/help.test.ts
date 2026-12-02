@@ -170,3 +170,9 @@ test('Codex rows match the list-visible slugs codex 0.172.0 ships', { skip: !bun
   assert.deepEqual(new Set(listedCodexModels()), new Set(listed.map((m) => m.slug)));
   for (const m of listed) assert.equal(modelCapability(m.slug).upstreamMax, m.supported_reasoning_levels.at(-1)!.effort, m.slug);
 });
+
+test('spawn, model and engines help name the engine=claude override for Claude ids naming another engine', () => {
+  assert.match(page('spawn'), /A Claude id that names an agy or Codex model \(`claude-neon-4`\) is refused; `engine=claude` launches it anyway\./);
+  assert.match(page('model'), /an id naming an agy or Codex model needs `engine=claude`/);
+  assert.match(enginesHelp(), /one naming an agy or Codex model needs `engine=claude`/);
+});

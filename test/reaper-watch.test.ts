@@ -192,3 +192,21 @@ test('reaper: an unambiguous hand keeps its short name in hints', async () => {
   await s.reaper.sweep();
   assert.match(s.posts.out[0], /`spawn claude-opus-5-5 name=scout` revives it/);
 });
+
+test('reaper: revival hints for a Claude hand on another engine\'s model id carry engine=claude, like stop', async () => {
+  const e = entry({ model: 'claude-neon-4', engine: 'claude' });
+  const died = reaperSetup(e, undefined);
+  died.t.sessions.clear();
+  await died.reaper.sweep();
+  assert.match(died.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude` revives the same identity/);
+
+  const idle = reaperSetup(entry({ model: 'claude-neon-4', lastActivity: ago(2 * 3600_000) }), Date.now() - 3 * 3600_000);
+  await idle.reaper.sweep();
+  assert.match(idle.posts.out[0], /`spawn claude-neon-4 name=scout engine=claude` revives it\.$/);
+
+  // An ordinary or new-family Claude id needs no override.
+  const plain = reaperSetup(entry({ model: 'claude-mythos-5-2' }), undefined);
+  plain.t.sessions.clear();
+  await plain.reaper.sweep();
+  assert.match(plain.posts.out[0], /`spawn claude-mythos-5-2 name=scout` revives/);
+});
