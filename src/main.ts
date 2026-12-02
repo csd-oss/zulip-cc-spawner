@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   );
   // Asked as the hand's own bot: covers every stream it posted in.
   const lastPost = (e: { botEmail: string }) => provisioner.lastPostOf(e.botEmail, (c) => new ZulipClient(c));
-  const agy = new AgyRuntime({ cfg: config, registry, notifier });
+  const agy = new AgyRuntime({ cfg: config, registry, notifier, host });
   const reaper = new Reaper(registry, tmux, notifier, config, lastPost, agy);
   const codexWake = new CodexWake(registry, notifier,
     (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),

@@ -14,7 +14,17 @@
 // Prompt markers: PERMISSION, DIE, WAIT<ms>, SLOW (honors cancel), STALL<ms>
 // (no events, honors cancel), HANG (no events, ignores cancel, never answers),
 // TRICKLE<n>x<ms> (n updates, one every <ms>, honors cancel), FAILTOOL (a
-// tool call that fails), BIGUSAGE (a long usage reply).
+// tool call that fails), BIGUSAGE (a long usage reply), TOOLSILENT<ms> (a
+// tool call in progress, no events for <ms>, honors cancel, then completed
+// or — if cancelled — failed), LEAVEPENDING (a tool call that is never
+// completed), BACKGROUND (leaves a `sleep` running in its process group),
+// STUBBORN (from then on ignores SIGTERM and stdin EOF: only SIGKILL ends
+// it), ORPHAN (never answers, ignores cancel; as it is being terminated it
+// still reports a pending tool call, its failure and a permission request),
+// BIGONCANCEL (answers a cancel with an over-long line).
+// Every `spawn` entry lists the pids of earlier acp children (and their
+// BACKGROUND processes) still alive at that moment.
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -34,7 +44,11 @@ if (process.argv[2] !== 'acp') {
   console.error('fake agy: only `acp` and `--version`');
   process.exit(2);
 }
-log({ ev: 'spawn', argv: process.argv.slice(2), cwd: process.cwd(),
+const earlier = existsSync(logFile)
+  ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.ev === 'spawn' || l.ev === 'background').map((l) => l.child ?? l.pid)
+  : [];
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code !== 'ESRCH'; } };
+log({ ev: 'spawn', alive: earlier.filter(isAlive), argv: process.argv.slice(2), cwd: process.cwd(),
   env: { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_DATA_HOME: process.env.XDG_DATA_HOME } });
 
 // As listed by agy 1.5.21 over ACP (session/new), default gemini-4-neon-high.
@@ -58,6 +72,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const waiting = new Map();
 let cancelled = false;
 let nextReq = 1;
+let stubborn = false;
+let bigOnCancel = false;
+/** What an ORPHAN prompt still sends while its process is being terminated. */
+let lastWords;
 
 function ask(method, params) {
   const id = `req-${nextReq++}`;
@@ -106,6 +124,13 @@ async function handle(msg) {
       update(sid, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read file', kind: 'read', status: 'pending' });
       update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
       update(sid, { sessionUpdate: 'usage_update', used: 10 * s[sid].length, size: 1000 });
+      if (text.includes('STUBBORN')) stubborn = true;
+      if (text.includes('BIGONCANCEL')) bigOnCancel = true;
+      if (text.includes('BACKGROUND')) {
+        const bg = spawn('sleep', ['600'], { stdio: 'ignore' });
+        log({ ev: 'background', child: bg.pid });
+      }
+      if (text.includes('LEAVEPENDING')) update(sid, { sessionUpdate: 'tool_call', toolCallId: 'left', title: 'Never finished', status: 'pending' });
       if (text.includes('DIE')) { log({ ev: 'die' }); process.exit(3); }
       if (text.includes('PERMISSION') && skipPermissions) {
         log({ ev: 'permission-skipped' });
@@ -129,7 +154,25 @@ async function handle(msg) {
       }
       const wait = text.match(/WAIT(\d+)/);
       if (wait) await sleep(Number(wait[1]));
+      const silent = text.match(/TOOLSILENT(\d+)/);
+      if (silent) {
+        update(sid, { sessionUpdate: 'tool_call', toolCallId: 't4', title: 'Run shell: npm test', kind: 'execute', status: 'in_progress' });
+        const end = Date.now() + Number(silent[1]);
+        while (Date.now() < end && !cancelled) await sleep(10);
+        log({ ev: 'tool-silent-end', cancelled });
+        update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't4', status: cancelled ? 'failed' : 'completed' });
+      }
       if (text.includes('HANG')) { log({ ev: 'hang' }); return; }
+      if (text.includes('ORPHAN')) {
+        lastWords = () => {
+          update(sid, { sessionUpdate: 'tool_call', toolCallId: 'stale', title: 'Old job', status: 'pending' });
+          update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'stale', status: 'failed' });
+          send({ id: `req-${nextReq++}`, method: 'session/request_permission', params: { sessionId: sid, toolCall: { toolCallId: 'stale2', title: 'Old shell' }, options: [{ optionId: 'opt-reject-once', kind: 'reject_once' }] } });
+          log({ ev: 'last-words' });
+        };
+        log({ ev: 'hang' });
+        return;
+      }
       const stall = text.match(/STALL(\d+)/);
       if (stall) {
         const end = Date.now() + Number(stall[1]);
@@ -174,10 +217,15 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.method === 'session/cancel') {
       log({ ev: 'cancel' });
       cancelled = true;
+      if (bigOnCancel) process.stdout.write('x'.repeat(5000) + '\n');
     } else if (msg.id !== undefined) {
       void handle(msg);
     }
   }
 });
-process.stdin.on('end', () => { log({ ev: 'stdin-end' }); process.exit(0); });
-process.on('SIGTERM', () => { log({ ev: 'sigterm' }); process.exit(0); });
+// Late frames go out before the exit, as a real process would flush them.
+const ending = () => { lastWords?.(); lastWords = undefined; if (!stubborn) process.stdout.write('', () => process.exit(0)); };
+process.stdin.on('end', () => { log({ ev: 'stdin-end' }); ending(); });
+process.on('SIGTERM', () => { log({ ev: 'sigterm' }); ending(); });
+// STUBBORN: stays up with stdin closed, until a signal it cannot ignore.
+process.stdin.on('end', () => { if (stubborn) setInterval(() => {}, 1000); });

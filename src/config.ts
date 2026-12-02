@@ -97,10 +97,11 @@ export interface SpawnerConfig {
    *  answered reject_once. Every answer is logged. */
   agyPermission?: 'allow' | 'deny';
   /** Per-turn idle-progress timeout for agy hands (ms): no ACP event for this
-   *  long ⇒ session/cancel and a notice; the hand stays up. Default 600000
-   *  (10 min); 0 disables. */
+   *  long, and no tool call running, ⇒ session/cancel and a notice (a turn
+   *  agy does not end after it degrades the hand). Default 600000 (10 min);
+   *  0 disables. */
   agyTurnIdleMs?: number;
-  /** Optional hard cap on one agy turn (ms), same handling. Default off (0/unset). */
+  /** Optional hard cap on one agy turn (ms), tool calls included; same handling. Default off (0/unset). */
   agyTurnMaxMs?: number;
   /** node binary that runs zulip_mcp under the bridge. */
   nodeBin: string;

@@ -508,7 +508,9 @@ export class SpawnerActions {
           registry.update(entry, { status: 'cleanup', endReason: `spawn failed: ${message}` });
           this.d.codexWake?.ready(entry);
           this.d.agyWake?.ready(entry);
-          return `Spawn of **${personaName}** failed: ${message}\n⚠️ Its ${engine === 'agy' ? 'agy process' : 'tmux session'} could not be confirmed stopped; I'll keep retrying. The name stays taken until then.${rollbackWarning}`;
+          // agy says why (some leftovers no retry can settle: what an operator does).
+          const why = engine === 'agy' ? ` (${(killErr as Error).message})` : '';
+          return `Spawn of **${personaName}** failed: ${message}\n⚠️ Its ${engine === 'agy' ? 'agy process' : 'tmux session'} could not be confirmed stopped${why}; I'll keep retrying. The name stays taken until then.${rollbackWarning}`;
         }
       }
       registry.update(entry, { status: 'failed', endReason: `spawn failed: ${message}` });

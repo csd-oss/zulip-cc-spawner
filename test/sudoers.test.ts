@@ -8,6 +8,7 @@ test('sudoers limits session defaults and the one-way rule to cc-spawner', () =>
   assert.deepEqual(lines, [
     'Defaults:cc-spawner !requiretty',
     'Defaults:cc-spawner !pam_session',
+    'Defaults:cc-spawner closefrom_override',
     'cc-spawner ALL=(cc-agents) NOPASSWD: ALL',
   ]);
 });

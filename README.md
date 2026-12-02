@@ -319,6 +319,15 @@ delete to work: otherwise each sudo call can create a user manager and a
 non-dumpable `(sd-pam)`, causing liveness to fail closed, including for the
 liveness helper's own sudo call.
 
+It also has `Defaults:cc-spawner closefrom_override`, for agy hands only: the
+spawner launches agy with `sudo -C 4` so that fd 3 — the pipe carrying the
+launch record (see [agy hands](#agy-hands-antigravity-over-acp) → Commands) — reaches
+the launch script; by default sudo closes every fd from 3 up. Without the
+override sudo refuses `-C`, nothing runs, and the agy spawn fails saying no
+launch record arrived. This was not verified against a live privileged sudo
+here: it relies on sudo's documented `-C`/`closefrom_override` behaviour, and
+the tests use a sudo stand-in with those semantics.
+
 `!pam_session` also skips `pam_keyinit`, `pam_limits`, `pam_env`, mkhomedir and
 session logging for those spawner sudo calls. On Ubuntu this includes sudo's
 `pam_limits` and `pam_env` session entries (including `/etc/default/locale`),
@@ -565,8 +574,8 @@ Config keys:
 | `agyBin` | `agy` | the agy executable, as the agents user sees it |
 | `agyHome` | unset | HOME (and `XDG_CONFIG/DATA/STATE/CACHE_HOME` under it) that agy — and only agy — runs with. Its login lives here. Must be an absolute path **outside `agentsHome`**: compared component by component, both as written and with symlinks resolved (a symlink, or a missing path under a symlinked parent, that lands inside `agentsHome` is refused; so is e.g. `<agentsHome>/..agy`). Checked at startup and again at every agy launch; if the spawner user cannot resolve the path (e.g. a non-traversable parent) the launch is refused rather than guessed. It must be readable/writable by the agents user. Unset ⇒ agy spawns fail with a clear message. Log agy in once as the agents user with `HOME=<agyHome>`; never copy the login into the hands' HOME. |
 | `agyPermission` | `allow` | `allow` (YOLO, like codex/claude hands): agy is launched as `agy acp --dangerously-skip-permissions` (agy: "Auto-approve all tool permission requests"), and any `session/request_permission` agy still sends is answered with its `allow_once` option. `deny`: launched **without** the flag; requests are answered `reject_once` at once — a hard refusal, nobody is asked (answering permission prompts from Zulip is for Claude hands only). Only that `*_once` option is ever chosen (never `allow_always`/`reject_always`), and only if it has an `optionId`; otherwise the request is answered `cancelled`. Every request and answer is logged (`[agy] … permission request`) and shown in `peek`. When a turn ends after a refused permission or a failed tool call and the hand posted nothing to Zulip since the turn began (it waits up to 3 s for that post before the hand's next turn starts), the spawner posts one line to its home topic, e.g. ``⚠️ **[ag-neon-4/h] scout** (agy) turn ended: `Run shell: ls` refused by policy. It posted nothing this turn — mention it to continue.`` (or ``… `<tool>` failed. …``). |
-| `agyTurnIdleMs` | `600000` (10 min) | per-turn idle-progress timeout: no ACP event (`session/update` or an agent request) for this long ⇒ `session/cancel`, and a notice in the hand's home topic. The child and its session stay up; the next mention proceeds. If agy does not end the turn within 30 s of the cancel, the spawner abandons it locally (its late reply is dropped) so the queue moves on. `0` disables. |
-| `agyTurnMaxMs` | off (`0`/unset) | optional hard cap on one turn, regardless of progress; same handling as the idle timeout. |
+| `agyTurnIdleMs` | `600000` (10 min) | per-turn idle-progress timeout: no ACP event (`session/update` or an agent request) for this long ⇒ `session/cancel`, and a notice in the hand's home topic. A tool call agy reported as started and has not reported completed or failed counts as work, however long it runs silently (only `agyTurnMaxMs` bounds it). When agy ends the cancelled turn, the child and its session stay up and the next mention proceeds. If agy does not end it within 30 s of the cancel, that process is never prompted again: the spawner tries to stop it and the hand is **degraded** (see below), with a second notice saying whether the stop was confirmed — `stop` then `spawn <model> name=<hand>` restores the conversation. `0` disables. |
+| `agyTurnMaxMs` | off (`0`/unset) | optional hard cap on one turn, regardless of progress or tool calls in flight; same handling as the idle timeout. Set it to bound a turn whose tool call never ends. |
 
 The child runs as `agentsUser` (`sudo -n -H -u`, like every hand process), with
 cwd = the hand's workdir, after sourcing `agentsEnvFile` (as Codex does), then
@@ -581,7 +590,10 @@ one `session/prompt`; turns are serialized per hand.
 
 **Persistence.** The agy `sessionId` is stored in the registry. When the child
 exits on its own, or the spawner restarts, a new `agy acp` is started and
-`session/load {sessionId, cwd, mcpServers}` restores the conversation. If that
+`session/load {sessionId, cwd, mcpServers}` restores the conversation — only
+once every process the hand had is confirmed gone (a child whose connection
+was closed may still be running); if that cannot be confirmed the hand is
+degraded rather than loaded twice. If that
 fails (or the child keeps exiting: more than 3 times in 10 minutes — prompts
 already queued are refused as soon as the budget is spent) the hand is
 marked **degraded** (`list` shows it), a notice is posted in its home topic, and
@@ -592,7 +604,41 @@ new name for a fresh conversation). Spawner shutdown terminates the children;
 the next start restores them.
 
 **Commands.** `stop` sends `session/cancel` for a turn in flight, then
-terminates the child (SIGTERM, SIGKILL after 5 s). Every process the spawner
+terminates the child (SIGTERM, SIGKILL after 5 s). The child is started as its
+own process group; under sudo (no pty: the spawner has no terminal) agy and
+the processes it starts stay in that group. The launch is a handshake: the
+launch script writes one record — the pid agy will have, its group, session
+and start time — on fd 3, a pipe nothing else writes to (stderr, where sudo
+and the env file may write anything, is not used), then waits for a go line
+on stdin. The spawner writes the go only once it has read that record and
+verified it: that process is alive with that start time, in the launcher's
+own group (read from its `/proc/<pid>/stat`; where `/proc` is mounted with
+`hidepid` the spawner cannot read it, and agy hands do not start). Only then does the script source `agentsEnvFile` and exec agy. No
+record, a record that does not verify (e.g. a launch outside the group: sudo
+with a pty), stdin closed or the script killed: no go, and the script exits
+before exec — so a launch never released never ran agy, however it ended, and
+is released once sudo has exited and its group is empty. A child only counts as gone once
+sudo has exited, the group is empty and agy's own pid is gone; sudo cannot
+pass SIGKILL on, so the SIGKILL goes to the group (and agy's pid) as the
+agents user too (`sudo -n -u <agentsUser> sh -c …`). `stop` therefore also ends
+what agy left running in its group. Nothing is signalled by number alone:
+right before each signal — in the spawner, and again inside that agents-user
+shell — the group must still hold a process known to be of this launch (sudo
+before it is reaped, agy by its reported pid and start time, or what was in
+the launcher's session the moment it exited), and a single pid must still
+have its recorded start time. These checks are `/proc` reads made as close to
+the signal as possible, not an atomic proof: a process number freed and reused
+in the instant between a check and its signal (or between sudo's reap and
+the scan of its session) would not be noticed; see Limitations. A group that
+can no longer be tied to the launch (its number may since name someone
+else's, or what is left was never seen as part of it) is left alone and the
+stop reported unconfirmed — retrying does not change that. `stop` says so:
+it succeeds once that group is gone on its own; otherwise an operator checks
+for leftover agy processes of the agents user, ends them, and restarts the
+spawner's service (`systemctl restart cc-spawner`: stopping the service ends
+every process it started, agy included; restarting only the Node process
+does not, and the new run assumes the previous run's processes are gone).
+Until then the hand stays owned and its name taken. Every process the spawner
 starts for a hand (the `--version` probe and `agy acp`) is owned from spawn
 until its exit is seen, including while a restore is still in progress: `stop`
 then cancels the restore, no further child is started, and no degraded notice
@@ -674,9 +720,24 @@ agy encodes effort in its model ids: agy 1.5.21 lists
   stdin (writes honor backpressure) closes the connection: outstanding
   requests fail and the child is terminated, which then counts as an exit
   (restore, budget). A turn on a healthy connection is bounded by
-  `agyTurnIdleMs` (no progress) and, if set, `agyTurnMaxMs`; after the cancel
-  grace a turn agy never ends is abandoned locally — agy may then still be
-  busy with it when the next prompt arrives (it is sent anyway).
+  `agyTurnIdleMs` (no progress, no tool call running) and, if set,
+  `agyTurnMaxMs`; a turn agy does not end after the cancel degrades the hand
+  instead of sharing its process with the next prompt. Nothing a detached
+  process still sends (tool calls, failures, permission requests) counts for
+  a later turn; its permission requests are still answered per policy.
+- A process that moves itself out of agy's process group (its own
+  `setsid`/`setpgid`) is not followed; nor is one the env file starts that
+  way before agy is exec'd.
+- Process identity is re-proven from `/proc` (pid, group, start time) right
+  before each signal, but not atomically with it. Residual windows: a process
+  number freed and reused between a check and the signal — in the spawner,
+  and again in the agents-user shell — or between sudo's exit being reaped and
+  the scan that records what was left in its session, could be taken for the
+  launch's. Each needs the kernel to hand out that same number again within
+  that interval (scheduling included), not over the time between `stop`
+  retries; none was reproduced. A spawner restart restores sessions
+  without knowledge of the previous run's processes (service stop ends them
+  with the service's cgroup).
 - The transcript shown by `peek` is in memory only: it starts empty after a
   spawner restart (the restored conversation itself is agy's).
 - A degraded hand stays alive in the registry (it holds its name and a

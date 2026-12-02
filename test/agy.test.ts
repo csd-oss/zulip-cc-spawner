@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { AcpClosedError, AcpConnection, AcpError, AcpProtocolError, methodNotFound } from '../src/acp.js';
 import { SpawnerActions } from '../src/actions.js';
-import { AGY_FAILURE, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
+import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
 import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel } from '../src/commands.js';
@@ -27,11 +27,12 @@ import { ControlState, ZulipControl } from '../src/control.js';
 import { testConfig, tmp, withHandPanes } from './helpers.js';
 
 const FAKE_AGY = resolve(import.meta.dirname, 'fixtures/fake-agy.mjs');
+const FORK_LAUNCHER = resolve(import.meta.dirname, 'fixtures/fork-launcher.mjs');
 // Whatever a failing test leaves running, no fake child outlives the file.
 const runtimes: AgyRuntime[] = [];
 after(() => Promise.all(runtimes.map((r) => r.shutdown())));
 
-type Logged = { ev: string; pid: number; argv?: string[]; msg?: { id?: unknown; method?: string; params?: any; result?: any }; text?: string; answer?: any; cancelled?: boolean; cwd?: string; env?: Record<string, string> };
+type Logged = { ev: string; pid: number; alive?: number[]; child?: number; argv?: string[]; msg?: { id?: unknown; method?: string; params?: any; result?: any }; text?: string; answer?: any; cancelled?: boolean; cwd?: string; env?: Record<string, string> };
 
 function setup(overrides: Partial<SpawnerConfig> = {}) {
   const dir = tmp('agy-');
@@ -107,7 +108,8 @@ test('argv: agy runs as the agents user in the workdir with agy-only HOME/XDG', 
   assert.deepEqual(dev.args.slice(-2), [FAKE_AGY, 'acp']);
   assert.ok(!dev.args.some((a) => a.includes(s.cfg.agentsHome) && a.startsWith('HOME=')));
   const sudo = agyArgv({ ...s.cfg, agentsUser: 'cc-agents', devMode: false }, '/w', ['acp']);
-  assert.deepEqual(sudo.args.slice(0, 6), ['-n', '-H', '-u', 'cc-agents', '--', 'sh']);
+  // `-C 4`: sudo keeps fd 3, the launch record's pipe (needs closefrom_override).
+  assert.deepEqual(sudo.args.slice(0, 8), ['-n', '-H', '-C', '4', '-u', 'cc-agents', '--', 'sh']);
   assert.equal(sudo.cmd, 'sudo');
   assert.throws(() => agyArgv({ ...s.cfg, agyHome: undefined }, '/w', ['acp']), /agyHome/);
 });
@@ -932,7 +934,8 @@ test('hang guard: no ACP event for agyTurnIdleMs → session/cancel + notice; ha
   assert.deepEqual(s.sent('session/cancel').map((m) => m.params), [{ sessionId: 'sess-1' }]);
   assert.equal(s.log().find((l) => l.ev === 'prompt-end' && l.text === 'quiet STALL5000')?.cancelled, true);
   assert.equal(s.posts.length, 1);
-  assert.match(s.posts[0], /^⏱️ \*\*\[ag-gemini-4-neo\/d\] scout\*\* \(agy\) made no progress for 0\.3s, so its turn was cancelled\. The hand and its session stay up — mention it again to continue\./);
+  assert.equal(s.posts[0], '⏱️ **[ag-gemini-4-neo/d] scout** (agy) made no progress for 0.3s, so the spawner asked agy to cancel the turn. Once it has ended, mention it again to continue. '
+    + 'If agy does not end the turn within 3s, the spawner will try to stop its process and degrade the hand instead (a second notice says whether that worked).');
   assert.equal(rt.running('ag-scout'), true);
   assert.match(rt.peek('ag-scout', 50)!.lines.join('\n'), /— made no progress for 0\.3s: session\/cancel sent[\s\S]*— turn ended \(cancelled\)/);
   await rt.prompt(s.entry, 'next one');
@@ -959,21 +962,27 @@ test('hang guard: progress events keep a long turn alive; agyTurnMaxMs caps it; 
   await rt2.idle('ag-scout');
   await rt2.prompt(capped.entry, 'work TRICKLE20x100');
   assert.equal(capped.sent('session/cancel').length, 1);
-  assert.match(capped.posts[0], /reached the 0\.4s turn limit, so its turn was cancelled/);
+  assert.match(capped.posts[0], /reached the 0\.4s turn limit, so the spawner asked agy to cancel the turn/);
   assert.equal(rt2.running('ag-scout'), true);
   await rt2.stop('ag-scout');
-  // agy ignores session/cancel and never answers: abandoned after the grace; the next turn runs.
+  // agy ignores session/cancel and never answers: after the grace its
+  // process is stopped and the hand degraded; the next mention is refused.
   const hung = setup({ agyTurnIdleMs: 200 });
   const rt3 = hung.runtime({ cancelGraceMs: 200 });
   await start(hung, rt3);
   await rt3.idle('ag-scout');
+  hung.registry.update(hung.entry, { sessionId: 'sess-1' });
   await rt3.prompt(hung.entry, 'stuck HANG');
   assert.equal(hung.sent('session/cancel').length, 1);
-  assert.equal(hung.posts.length, 1, 'one notice; no second failure notice');
-  assert.match(rt3.peek('ag-scout', 50)!.lines.join('\n'), /— turn abandoned \(no answer to session\/cancel\)/);
-  assert.equal(rt3.running('ag-scout'), true);
-  await rt3.prompt(hung.entry, 'after the hang');
-  assert.ok(hung.log().some((l) => l.ev === 'prompt-end' && l.text === 'after the hang'));
+  assert.equal(hung.posts.length, 2, 'the watchdog notice, then the degraded one');
+  assert.equal(hung.posts[1], '⚠️ **[ag-gemini-4-neo/d] scout** (agy) is degraded: its turn made no progress for 0.2s and agy did not end it within 0.2s of session/cancel. '
+    + 'No new session was started in its place, so mentions are not delivered. `stop scout` then `spawn gemini-4-neon-high name=scout` retries the restore.');
+  assert.match(rt3.peek('ag-scout', 50)!.lines.join('\n'), /— turn abandoned \(no answer to session\/cancel\): stopping agy, degrading the hand/);
+  assert.equal(rt3.running('ag-scout'), false);
+  assert.match(String(hung.entry.degraded), /did not end it within 0\.2s of session\/cancel/);
+  await assert.rejects(rt3.prompt(hung.entry, 'after the hang'), /hand is degraded/);
+  assert.ok(!hung.log().some((l) => l.ev === 'prompt-start' && l.text === 'after the hang'));
+  assert.equal(hung.sent('session/load').length, 0, 'nothing is restored on its own');
   await rt3.stop('ag-scout');
 });
 
@@ -1172,15 +1181,465 @@ test('silent turn: a reply by the next queued turn does not hide the notice for 
   await rt.stop('ag-scout');
 });
 
-test('silent turn: a refusal in the turn after an abandoned one still gets its notice', async () => {
-  const s = setup({ agyPermission: 'deny', agyTurnIdleMs: 200 });
-  const rt = s.runtime({ cancelGraceMs: 30, postGraceMs: 30 });
+// ── A silent tool call, abandoned prompts, and who owns the session ──
+
+/** The production argv (`sudo … -- sh -c …`) through a stand-in for sudo
+ *  without a pty: it forks agy, passes on SIGTERM, and SIGKILL ends only it;
+ *  fds from 3 up reach the command only as `sudo -C` allows (see the fixture). */
+const viaForkLauncher = (...shim: string[]): AgySpawn => (cmd, args) => {
+  assert.equal(cmd, 'sudo');
+  return agySpawn(process.execPath, [FORK_LAUNCHER, ...shim, ...args]);
+};
+/** The runtime's kill-wait timers are unref'd (they never hold the daemon
+ *  open); what it waits for here is not this process's child, so keep the
+ *  test's loop alive meanwhile. */
+const keepAlive = (t: { after(fn: () => void): void }) => { const i = setInterval(() => {}, 100); t.after(() => clearInterval(i)); };
+const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const pgidOf = (pid: number) => Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ')[2]);
+/** No agy acp child ever started while an earlier one — or what it left in its group — still ran. */
+const neverTwo = (s: ReturnType<typeof setup>) => assert.deepEqual(s.log().filter((l) => l.ev === 'spawn').flatMap((l) => l.alive ?? []), []);
+const acpPids = (s: ReturnType<typeof setup>) => s.log().filter((l) => l.ev === 'spawn').map((l) => l.pid);
+/** What `stop` + `spawn … name=` does for the runtime: the stored session on a fresh entry. */
+async function revival(s: ReturnType<typeof setup>, rt: AgyRuntime): Promise<BotEntry> {
+  const entry = { ...s.entry, degraded: undefined };
+  await rt.start(entry, { model: entry.model, resume: true, sessionId: 'sess-1', seed: 'welcome back', workDir: s.workDir, streamName: entry.streamName });
+  await rt.idle(entry.tmuxSession);
+  return entry;
+}
+
+test('hang guard: a silent tool call in flight is work, not idleness; agyTurnMaxMs still cancels it', async () => {
+  const s = setup({ agyTurnIdleMs: 200 });
+  const rt = s.runtime({ cancelGraceMs: 2000 });
   await start(s, rt);
   await rt.idle('ag-scout');
-  await rt.prompt(s.entry, 'A HANG');
-  await rt.prompt(s.entry, 'B PERMISSION');
-  assert.match(rt.peek('ag-scout', 50)!.lines.join('\n'), /opt-reject-once/);
-  assert.equal(s.posts.length, 2, 'A\'s watchdog notice, then B\'s refusal notice');
-  assert.match(s.posts[1], /turn ended: `Run shell: ls` refused by policy\. It posted nothing this turn/);
+  await rt.prompt(s.entry, 'build TOOLSILENT700');
+  assert.equal(s.sent('session/cancel').length, 0);
+  assert.deepEqual(s.posts, []);
+  assert.equal(s.log().find((l) => l.ev === 'tool-silent-end')?.cancelled, false);
+  // Idleness counts again from the end of the tool call.
+  const t0 = Date.now();
+  await rt.prompt(s.entry, 'then TOOLSILENT400 STALL5000');
+  const took = Date.now() - t0;
+  assert.equal(s.sent('session/cancel').length, 1);
+  assert.equal(s.log().filter((l) => l.ev === 'tool-silent-end')[1]?.cancelled, false, 'the tool call itself ran to the end');
+  assert.ok(took >= 550 && took < 3000, `cancelled an idle period after the tool call (${took} ms)`);
+  assert.match(s.posts[0], /made no progress for 0\.2s/);
   await rt.stop('ag-scout');
+  // The hard cap applies while a tool call runs.
+  const c = setup({ agyTurnIdleMs: 200, agyTurnMaxMs: 500 });
+  const rt2 = c.runtime({ cancelGraceMs: 2000 });
+  await start(c, rt2);
+  await rt2.idle('ag-scout');
+  const t1 = Date.now();
+  await rt2.prompt(c.entry, 'long TOOLSILENT5000');
+  assert.ok(Date.now() - t1 < 2500);
+  assert.equal(c.sent('session/cancel').length, 1);
+  assert.equal(c.log().find((l) => l.ev === 'tool-silent-end')?.cancelled, true);
+  assert.equal(c.posts.length, 1);
+  assert.match(c.posts[0], /reached the 0\.5s turn limit/);
+  assert.equal(rt2.running('ag-scout'), true);
+  await rt2.stop('ag-scout');
+});
+
+test('hang guard: a tool call left open by an ended turn or a dead child does not shield the next turn', async () => {
+  const s = setup({ agyTurnIdleMs: 200 });
+  const rt = s.runtime({ cancelGraceMs: 2000 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  await rt.prompt(s.entry, 'A LEAVEPENDING');
+  await rt.prompt(s.entry, 'B STALL5000');
+  assert.equal(s.sent('session/cancel').length, 1, 'B stalls with no tool call of its own: cancelled');
+  await assert.rejects(rt.prompt(s.entry, 'C LEAVEPENDING DIE'));
+  await rt.prompt(s.entry, 'D STALL5000');
+  assert.equal(s.sent('session/load').length, 1, 'D runs on the restored child');
+  assert.equal(s.sent('session/cancel').length, 2, 'and is cancelled there too');
+  neverTwo(s);
+  await rt.stop('ag-scout');
+});
+
+test('abandoned turn: what the ignored prompt still sends reaches no turn; the hand degrades; a revival runs turns normally', async (t) => {
+  keepAlive(t);
+  const s = setup({ agyPermission: 'deny', agyTurnIdleMs: 200 });
+  const rt = s.runtime({ cancelGraceMs: 200, postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const [oldPid] = acpPids(s);
+  // A never answers and ignores the cancel; a working B and a refused C are queued behind it.
+  const a = rt.prompt(s.entry, 'A ORPHAN');
+  const queued = Promise.allSettled([rt.prompt(s.entry, 'B TRICKLE10x50'), rt.prompt(s.entry, 'C PERMISSION')]);
+  await a;
+  const [b, c] = await queued;
+  assert.match(String((b as PromiseRejectedResult).reason), /hand is degraded: its turn made no progress for 0\.2s and agy did not end it within 0\.2s of session\/cancel/);
+  assert.equal(c.status, 'rejected');
+  // A's last frames (a tool call, its failure, a permission request) came while its process was being stopped.
+  assert.ok(s.log().some((l) => l.ev === 'last-words'));
+  assert.equal(isAlive(oldPid), false);
+  assert.deepEqual(s.log().filter((l) => l.ev === 'prompt-start').map((l) => l.text), ['seed hello', 'A ORPHAN'], 'nothing else reached that process');
+  assert.equal(s.sent('session/cancel').length, 1, 'one cancel: nothing after A was cut short');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(s.posts.length, 2);
+  assert.match(s.posts[0], /^⏱️ .*made no progress for 0\.2s/);
+  assert.match(s.posts[1], /^⚠️ .*is degraded: its turn made no progress for 0\.2s and agy did not end it/);
+  assert.doesNotMatch(s.posts.join('\n'), /Old job|Old shell/, 'no notice blames a turn for the old prompt');
+  assert.equal(s.sent('session/load').length, 0);
+  // The user's `stop` + `spawn … name=`: the same session on a fresh child.
+  await rt.stop('ag-scout');
+  const e = await revival(s, rt);
+  assert.equal(s.sent('session/load').length, 1);
+  // A working turn (silent tool call, then steady progress) is not cancelled…
+  await rt.prompt(e, 'B TOOLSILENT600');
+  await rt.prompt(e, 'B2 TRICKLE10x50');
+  assert.equal(s.sent('session/cancel').length, 1);
+  // …and a refusal gets its own notice, naming its own tool.
+  await rt.prompt(e, 'C PERMISSION');
+  await until(() => s.posts.length === 3);
+  assert.match(s.posts[2], /turn ended: `Run shell: ls` refused by policy\. It posted nothing this turn/);
+  neverTwo(s);
+  await rt.stop('ag-scout');
+});
+
+test('sudo-like launcher that cannot pass on SIGKILL: agy itself is killed as the agents user, and confirmed gone', async (t) => {
+  keepAlive(t);
+  const s = setup({ agyTurnIdleMs: 200, agentsUser: 'agents' });
+  const execs: string[][] = [];
+  const host = { exec: async (cmd: string, args: string[]) => { execs.push([cmd, ...args]); return { stdout: '' }; } };
+  const rt = s.runtime({ spawn: viaForkLauncher(), host, cancelGraceMs: 200 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const [agyPid] = acpPids(s);
+  const group = pgidOf(agyPid);
+  const agyStart = readFileSync(`/proc/${agyPid}/stat`, 'utf8').split(') ')[1].split(' ')[19];
+  assert.notEqual(group, agyPid, 'agy is the launcher\'s child, in the launcher\'s group');
+  await rt.prompt(s.entry, 'A HANG STUBBORN');
+  assert.equal(isAlive(agyPid), false, 'SIGTERM was ignored and the launcher killed, so agy was killed directly');
+  // One guarded kill as the agents user: the group, and every process known
+  // to be of the launch with its start time, re-proven at the signal.
+  assert.equal(execs.length, 1);
+  const [cmd, c, script, name, g, ...pairs] = execs[0];
+  assert.deepEqual([cmd, c, script, name, g], ['sh', '-c', AGY_KILL_SH, 'agy-kill', String(group)]);
+  assert.equal(pairs[pairs.indexOf(String(agyPid)) + 1], agyStart);
+  assert.equal(s.posts.length, 2);
+  assert.doesNotMatch(s.posts[1], /could not be confirmed/);
+  assert.equal(s.sent('session/load').length, 0);
+  await rt.stop('ag-scout');
+  await revival(s, rt);
+  assert.equal(s.sent('session/load').length, 1);
+  neverTwo(s);
+  await rt.stop('ag-scout');
+});
+
+test('sudo-like launcher, agy cannot be killed: the hand degrades, stays owned and cannot be revived until agy is confirmed gone', async (t) => {
+  keepAlive(t);
+  const s = setup({ agyTurnIdleMs: 200, agentsUser: 'agents' });
+  let canKill = false;
+  const rt = s.runtime({ spawn: viaForkLauncher(), cancelGraceMs: 200, forceKill: async (targets) => {
+    if (canKill) for (const t of targets) try { process.kill(t, 'SIGKILL'); } catch { /* gone */ }
+  } });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const [agyPid] = acpPids(s);
+  try {
+    await rt.prompt(s.entry, 'A HANG STUBBORN');
+    assert.equal(isAlive(agyPid), true);
+    assert.match(s.posts[1], /is degraded: .*\. Its agy process could not be confirmed stopped \(agy acp process \d+ exited, but agy or its process group did not exit\); `stop` retries, and the conversation is not loaded anywhere else until it succeeds\. No new session/);
+    await assert.rejects(rt.stop('ag-scout'), /agy or its process group did not exit/);
+    assert.equal(rt.has('ag-scout'), true, 'still owned');
+    await assert.rejects(revival(s, rt), /already managed — stop it first/);
+    assert.equal(s.sent('session/load').length, 0);
+    assert.equal(s.sent('session/new').length, 1);
+    canKill = true;
+    await rt.stop('ag-scout');
+    assert.equal(isAlive(agyPid), false);
+    await revival(s, rt);
+    assert.equal(s.sent('session/load').length, 1);
+    neverTwo(s);
+    await rt.stop('ag-scout');
+  } finally {
+    try { process.kill(agyPid, 'SIGKILL'); } catch { /* gone */ }
+  }
+});
+
+test('connection closed during the cancel grace: the old agy is confirmed gone before the session is loaded again', async (t) => {
+  keepAlive(t);
+  const s = setup({ agyTurnIdleMs: 200, agentsUser: 'agents' });
+  const host = { exec: async () => ({ stdout: '' }) };
+  // The over-long line closes the connection; its own SIGKILL (to the launcher) comes late.
+  const rt = s.runtime({ spawn: viaForkLauncher(), host, cancelGraceMs: 3000, acpLimits: { maxLineChars: 4000 } });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const [oldPid] = acpPids(s);
+  await rt.prompt(s.entry, 'A HANG STUBBORN BIGONCANCEL');
+  await rt.prompt(s.entry, 'B hello');
+  assert.equal(isAlive(oldPid), false);
+  assert.equal(s.sent('session/load').length, 1);
+  assert.ok(s.log().some((l) => l.ev === 'prompt-end' && l.text === 'B hello'));
+  neverTwo(s);
+  await rt.stop('ag-scout');
+});
+
+test('a launch that puts agy outside its launcher\'s process group is refused before any request', async (t) => {
+  keepAlive(t);
+  const s = setup({ agentsUser: 'agents' });
+  const rt = s.runtime({ spawn: viaForkLauncher('--new-group'), host: { exec: async () => ({ stdout: '' }) } });
+  await assert.rejects(start(s, rt), /^Error: agy startup failed: agy would run outside its launcher's process group \(\d+, not \d+; sudo with a pty\?\), so its exit could not be confirmed; agy was not started$/);
+  assert.equal(s.sent('initialize').length, 0);
+  assert.equal(rt.has('ag-scout'), false, 'the launcher exited without being let on to agy');
+  assert.deepEqual(s.log().filter((l) => l.ev === 'spawn' || l.ev === 'version'), [], 'agy itself never ran: not even --version');
+});
+
+test('stop ends what agy left running in its process group; a restore after a crash ends it first', async (t) => {
+  keepAlive(t);
+  const s = setup();
+  const rt = s.runtime();
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  await rt.prompt(s.entry, 'job BACKGROUND');
+  const bg = () => s.log().filter((l) => l.ev === 'background').map((l) => l.child!);
+  assert.equal(isAlive(bg()[0]), true);
+  await assert.rejects(rt.prompt(s.entry, 'crash DIE'));
+  await rt.idle('ag-scout');
+  assert.equal(isAlive(bg()[0]), false, 'gone before the restore');
+  assert.equal(s.sent('session/load').length, 1);
+  neverTwo(s);
+  await rt.prompt(s.entry, 'job BACKGROUND');
+  assert.equal(isAlive(bg()[1]), true);
+  await rt.stop('ag-scout');
+  assert.equal(isAlive(bg()[1]), false);
+});
+
+// ── Who may be signalled: identity is re-proven at the signal, never assumed from a number ──
+
+/** Numbers above pid_max: no real process is ever signalled or read here. */
+const OLD_LAUNCHER = 4_400_001, OLD_AGY = 4_400_002;
+const noSuchProcess = () => Object.assign(new Error('no such process'), { code: 'ESRCH' });
+/** A child the runtime owned whose launcher exited (and was reaped) long ago. */
+const staleProc = (owner?: { pid: number; pgid: number; sid: number; start: string }, exit = { code: null as number | null, signal: 'SIGKILL' as NodeJS.Signals | null }) => ({
+  child: { pid: OLD_LAUNCHER }, label: 'agy acp', launcherExited: true, owner, exit,
+  launch: Promise.resolve(owner), exited: Promise.resolve(), done: false,
+  members: new Map(owner ? [[owner.pid, owner.start]] : []),
+});
+const staleHand = (proc: object) => ({ key: 'ag-scout', procs: new Set([proc]) });
+
+test('a retry never signals a group it can no longer tie to the launch: a reused, leaderless group number is left alone', async (t) => {
+  // The original sudo and agy are gone; someone else's group took the
+  // launcher's number and its leader exited, leaving a member behind.
+  const signalled: (number | string)[][] = [];
+  t.mock.method(process, 'kill', (pid: number, sig: string | number) => {
+    if (pid === -OLD_LAUNCHER) {
+      if (sig === 0) return true;
+      signalled.push([pid, sig]);
+      throw Object.assign(new Error('different uid'), { code: 'EPERM' });
+    }
+    throw noSuchProcess();
+  });
+  const commands: string[][] = [];
+  const rt: any = new AgyRuntime({ cfg: { agentsUser: 'cc-agents' }, host: {
+    exec: async (cmd: string, args: string[]) => { commands.push([cmd, ...args]); return { stdout: '' }; },
+  } } as any);
+  const proc = staleProc({ pid: OLD_AGY, pgid: OLD_LAUNCHER, sid: OLD_LAUNCHER, start: '100' });
+  // Retrying cannot change that: the error says so, and what an operator does.
+  await assert.rejects(rt.killProc(staleHand(proc), proc),
+    /its process group \(or a process of the launch\) is still present and can no longer be tied to this launch, so the spawner will not signal it\. `stop` succeeds once it is gone; otherwise an operator must check for leftover agy processes of the agents user, end them, and restart the spawner's service/);
+  assert.deepEqual(signalled, [], 'not signalled by the spawner');
+  assert.deepEqual(commands, [], 'nor through sudo');
+  assert.equal(proc.done, false, 'and not confirmed gone: it stays owned, the stop retryable');
+});
+
+test('a kill sent through sudo re-proves its targets there: a stale number reaching sudo is not signalled', async (t) => {
+  // agy is alive, in the launcher's group: the group is ours, and is killed
+  // directly. While sudo is being scheduled, that group's number is reused.
+  let group: 'old' | 'none' | 'new' = 'old';
+  t.mock.method(process, 'kill', (pid: number, sig: string | number) => {
+    if (pid !== -OLD_LAUNCHER || group === 'none') throw noSuchProcess();
+    if (sig === 0) return true;
+    assert.equal(group, 'old', 'only the proven group is signalled directly');
+    group = 'none';
+    return true;
+  });
+  const stats = new Map([[OLD_AGY, { pgid: OLD_LAUNCHER, start: '100' }]]);
+  const commands: string[][] = [];
+  const rt: any = new AgyRuntime({ cfg: { agentsUser: 'cc-agents' }, host: {
+    exec: async (cmd: string, args: string[]) => {
+      commands.push([cmd, ...args]);
+      group = 'new';
+      stats.clear();
+      return { stdout: '' };
+    },
+  } } as any);
+  const proc: any = staleProc({ pid: OLD_AGY, pgid: OLD_LAUNCHER, sid: OLD_LAUNCHER, start: '100' });
+  t.mock.method(rt, 'groupOwned', () => group === 'old' && stats.get(OLD_AGY)?.pgid === OLD_LAUNCHER);
+  await assert.rejects(rt.killProc(staleHand(proc), proc));
+  // What crossed the hop is the guard with identities, not a bare `kill -- -<group>`.
+  assert.equal(commands.length, 1);
+  assert.deepEqual(commands[0].slice(0, 5), ['sh', '-c', AGY_KILL_SH, 'agy-kill', String(OLD_LAUNCHER)]);
+  assert.deepEqual(commands[0].slice(5), [String(OLD_AGY), '100']);
+  assert.ok(!commands.some((c) => c[0] === 'kill'));
+});
+
+test('the sudo-side guard signals a group only while a process of the launch is alive in it, and a pid only while its start time matches', async (t) => {
+  // A real leaderless group: its leader has exited, one member remains.
+  const { spawn, spawnSync } = await import('node:child_process');
+  const leader = spawn('sh', ['-c', 'sleep 60 & echo $!'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const member = Number(await new Promise<string>((r) => leader.stdout!.once('data', (d) => r(String(d)))));
+  t.after(() => { try { process.kill(member, 'SIGKILL'); } catch { /* gone */ } });
+  await new Promise((r) => leader.once('exit', r));
+  const group = leader.pid!;
+  assert.equal(pgidOf(member), group);
+  assert.equal(isAlive(group), false, 'leaderless');
+  const memberStart = readFileSync(`/proc/${member}/stat`, 'utf8').split(') ')[1].split(' ')[19];
+  const guard = (...args: (number | string)[]) => spawnSync('sh', ['-c', AGY_KILL_SH, 'agy-kill', ...args.map(String)], { encoding: 'utf8' });
+  // The launch's processes are gone (or their numbers now name someone else): nothing is signalled.
+  guard(group, group, '1', OLD_AGY, '100', member, String(Number(memberStart) + 1));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(isAlive(member), true, 'an unproven group and a pid with another start time are left alone');
+  // A known process of the launch, alive and in the group: the group is ours.
+  guard(group, member, memberStart);
+  await until(() => !isAlive(member));
+});
+
+test('a launch never let on to agy is gone once its launcher exited and its group is empty, however it ended', (t) => {
+  t.mock.method(process, 'kill', (pid: number) => { if (pid === OLD_AGY) return true; throw noSuchProcess(); });
+  const rt: any = new AgyRuntime({} as any);
+  // No verified record, so no go: the script cannot have exec'd agy — even
+  // if the launcher was killed by a signal.
+  for (const exit of [{ code: null, signal: 'SIGKILL' as NodeJS.Signals }, { code: 0, signal: null }, { code: 95, signal: null }]) {
+    const unreleased = staleProc(undefined, exit);
+    assert.equal(rt.gone(staleHand(unreleased), unreleased), true);
+  }
+  // Released: agy ran with the recorded identity, and is gone only once that
+  // pid is (here it is present and its start time cannot be read).
+  const released = staleProc({ pid: OLD_AGY, pgid: OLD_LAUNCHER, sid: OLD_LAUNCHER, start: '100' }, { code: 0, signal: null });
+  assert.equal(rt.gone(staleHand(released), released), false);
+});
+
+test('the launch script: one record on fd 3, then agy only after the go on stdin; fd 3 never reaches the env file or agy', async () => {
+  const { spawn } = await import('node:child_process');
+  const dir = tmp('agy-launch-');
+  const env = join(dir, 'agents.env'), ran = join(dir, 'ran');
+  // The env file writes stderr garbage and checks what it was given.
+  writeFileSync(env, `printf 'env loaded: ' >&2; [ -e /proc/$$/fd/3 ] && ENV_FD3=open || ENV_FD3=closed; IFS= read -r ENV_STDIN || ENV_STDIN=eof\n`);
+  const launch = (go: string | undefined) => new Promise<{ code: number | null; record: string; out: string; err: string }>((resolve) => {
+    const c = spawn('sh', ['-c', AGY_LAUNCH_SH, 'agy-acp', dir, env, 'sh', '-c',
+      `[ -e /proc/$$/fd/3 ] && fd3=open || fd3=closed; IFS= read -r line; echo "agy fd3=$fd3 env-fd3=$ENV_FD3 env-stdin=$ENV_STDIN stdin=$line"; touch ${JSON.stringify(ran)}`],
+    { stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: true });
+    let record = '', out = '', err = '';
+    (c.stdio[3] as NodeJS.ReadableStream).on('data', (d) => {
+      record += String(d);
+      if (go === undefined) c.stdin!.end();
+      else c.stdin!.end(go + 'agy input\n');
+    });
+    c.stdout!.on('data', (d) => { out += String(d); });
+    c.stderr!.on('data', (d) => { err += String(d); });
+    c.on('close', (code) => resolve({ code, record, out, err }));
+  });
+  const ok = await launch('agy-acp-go\n');
+  assert.equal(ok.code, 0);
+  assert.match(ok.record, /^agy-acp-launch \d+ \d+ \d+ \d+\n$/, 'exactly one line, nothing else on fd 3');
+  const [, pid, pgid] = ok.record.split(' ');
+  assert.equal(pid, pgid, 'the script leads its own (detached) group here');
+  assert.equal(ok.out, 'agy fd3=closed env-fd3=closed env-stdin=eof stdin=agy input\n', 'agy gets stdin after the go; neither it nor the env file has fd 3 or the go');
+  assert.equal(ok.err, 'env loaded: ', 'stderr carries only what the env file wrote');
+  assert.equal(existsSync(ran), true);
+  rmSync(ran);
+  // No go — stdin closed, or anything but the exact go — and agy never runs.
+  for (const go of [undefined, 'agy-acp-go', 'agy-acp-go please\n', 'nope\n']) {
+    const r = await launch(go);
+    assert.equal(r.code, 95, `go ${JSON.stringify(go)}`);
+    assert.equal(r.out, '');
+    assert.equal(r.err, '', 'the env file is sourced only after the go');
+    assert.equal(existsSync(ran), false);
+  }
+});
+
+test('no launch record, no agy: sudo refusing `-C`, or fd 3 closed on the way, never starts agy and the name is released', async (t) => {
+  keepAlive(t);
+  // sudo as installed: `-C` needs closefrom_override …
+  const s = setup({ agentsUser: 'agents' });
+  const rt = s.runtime({ spawn: viaForkLauncher('--no-override'), host: { exec: async () => ({ stdout: '' }) } });
+  await assert.rejects(start(s, rt), /^Error: agy startup failed: its launcher \(process \d+\) gave no launch record on fd 3 \(with sudo: does sudoers allow `closefrom_override` for `sudo -C`\?\), so agy was not started$/);
+  assert.equal(rt.has('ag-scout'), false);
+  assert.deepEqual(s.log(), [], 'agy never ran, not even --version');
+  // … and a launcher that drops fd 3 (sudo without `-C`): the script cannot
+  // write its record (exit 96), and agy is never started.
+  const d = setup({ agentsUser: 'agents' });
+  const dropFd3: AgySpawn = (cmd, args) => viaForkLauncher()(cmd, args.filter((a, i) => !(a === '-C' || args[i - 1] === '-C')));
+  const rt2 = d.runtime({ spawn: dropFd3, host: { exec: async () => ({ stdout: '' }) } });
+  await assert.rejects(start(d, rt2), /gave no launch record on fd 3/);
+  assert.equal(rt2.has('ag-scout'), false);
+  assert.deepEqual(d.log(), []);
+});
+
+test('garbage on stderr before the record (sudo, the env file) does not hide it: the launch is confirmed and runs', async (t) => {
+  keepAlive(t);
+  const s = setup({ agentsUser: 'agents' });
+  writeFileSync(s.cfg.agentsEnvFile!, `printf 'env loaded: ' >&2\n`);
+  const rt = s.runtime({ spawn: viaForkLauncher('--stderr', 'sudo: a partial diagnostic '), host: { exec: async () => ({ stdout: '' }) } });
+  const { sessionId } = await start(s, rt);
+  assert.equal(sessionId, 'sess-1');
+  await rt.idle('ag-scout');
+  assert.ok(s.log().some((l) => l.ev === 'prompt-end' && l.text === 'seed hello'));
+  const [agyPid] = acpPids(s);
+  await rt.stop('ag-scout');
+  assert.equal(isAlive(agyPid), false);
+  assert.equal(rt.has('ag-scout'), false);
+});
+
+/**
+ * The review probe that found the release, on the real launch path (no sudo,
+ * no spawn mock): a sourced env file leaves a partial line on stderr, and the
+ * fake agy forks and exits 0. Before, that hid the stderr marker and the name
+ * was released while what agy started still ran. Now the record does not
+ * share stderr; the launch is released and owned by its verified record.
+ */
+test('review probe: a partial diagnostic on stderr no longer loses the launch record, and what agy left in its group is ended before the name is released', async (t) => {
+  keepAlive(t);
+  const dir = tmp('agy-r2-');
+  const agyHome = join(dir, 'agy'), env = join(dir, 'custom-agents.env'), bin = join(dir, 'fake-agy'), pidfile = join(dir, 'pid');
+  const stat = (p: number) => readFileSync(`/proc/${p}/stat`, 'utf8').split(') ').at(-1)!.split(' ');
+  mkdirSync(agyHome);
+  writeFileSync(env, "printf 'env loaded: ' >&2\n");
+  // As in the probe, but its child stays in agy's group (a child that leaves
+  // it — its own setsid — is not followed; see README).
+  writeFileSync(bin, '#!' + process.execPath + '\n' + `
+    if (process.argv.includes('--version')) { console.log('fake agy 1.0'); process.exit(0); }
+    const c = require('node:child_process').spawn('/bin/sleep', ['20'], {stdio:'ignore'});
+    require('node:fs').writeFileSync(${JSON.stringify(pidfile)}, String(c.pid));
+    c.unref();
+  `, { mode: 0o700 });
+  const cfg = testConfig(dir, { agyHome, agentsEnvFile: env, agyBin: bin });
+  assert.equal(cfg.agentsUser, undefined);
+  const rt = new AgyRuntime({ cfg, registry: {} as any, notifier: {} as any, setupTimeoutMs: 2000, stopTimeoutMs: 100 });
+  runtimes.push(rt);
+  const entry = { tmuxSession: 'ag-scout', model: 'gemini-4-neon-high', streamName: 'cc-hands', sessionId: 'old-session' } as any;
+  let p = 0, startTime = '';
+  try {
+    const err = await rt.start(entry, { model: entry.model, resume: true, sessionId: entry.sessionId, seed: 'test', streamName: entry.streamName }).then(() => undefined, (e: Error) => e);
+    assert.ok(err, 'the stand-in speaks no ACP: start fails');
+    assert.doesNotMatch(err.message, /launch record|did not report/, 'but not for want of the launch record');
+    p = Number(readFileSync(pidfile, 'utf8'));
+    assert.ok(p > 0, 'agy ran: only after its verified record was answered with the go');
+    // Start cleanup found what agy left in its group and ended it before releasing the name.
+    assert.equal(rt.has('ag-scout'), false);
+    assert.equal(isAlive(p) && stat(p)[0] !== 'Z', false, 'the forked child is gone');
+  } finally {
+    if (!p) { try { p = Number(readFileSync(pidfile, 'utf8')); startTime = stat(p)[19]; } catch { /* none */ } }
+    if (p) { try { if (!startTime || stat(p)[19] === startTime) process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+  }
+});
+
+test('a launch refused before agy (no record, exited on its own, nothing left) is released', async (t) => {
+  keepAlive(t);
+  const s = setup();
+  const rt = s.runtime();
+  // cd fails: the launch script exits 97 before writing its record.
+  await assert.rejects(rt.start(s.entry, { model: s.entry.model, resume: false, sessionId: '', seed: 'x', workDir: join(s.dir, 'missing'), streamName: s.entry.streamName }),
+    /gave no launch record on fd 3 .*so agy was not started/);
+  assert.equal(rt.has('ag-scout'), false);
+  assert.equal(s.log().filter((l) => l.ev === 'spawn').length, 0, 'agy never ran');
 });
