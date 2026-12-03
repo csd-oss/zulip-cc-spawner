@@ -18,20 +18,24 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { prepareWorkDir } from './workdir.js';
 import { ProcessLivenessError, deletionPaths, handStopped, type CheckedDeletionPath, type DeletionPath } from './delete-hand.js';
-import { handIdentityName, handName, isHandTarget, modelDisplayName } from './names.js';
+import { handIdentityName, handName, harnessFor, isHandTarget, modelDisplayName } from './names.js';
+import { usageSummary, type AgyRuntime } from './agy.js';
 import { isAllowed, type GroupCheck, type Invoker, type Where } from './auth.js';
 import {
   EFFORT_DEFAULT,
   PEEK_DEFAULT_LINES,
-  USAGE,
   buildAnswerCommand,
   effortError,
   resolveModel,
+  nonClaudeModelError,
+  reviveCommand,
+  splitAgyModel,
   modelSlug,
   modelsListing,
   type Command,
 } from './commands.js';
 import type { SpawnerConfig } from './config.js';
+import { helpReply } from './help.js';
 import { buildCodexPrompt, buildResumePrompt, buildSeedPrompt, writeHandFiles, handPaths } from './handfiles.js';
 import type { AgentHost } from './host.js';
 import type { ClaudeLauncher } from './launcher.js';
@@ -86,6 +90,9 @@ export interface ActionDeps {
   modelSwitcher?: LiveModelSwitcher;
   codexBoundary?: (entry: BotEntry) => Promise<number>;
   codexWake?: { ready(entry: BotEntry): void };
+  /** agy hands (ACP children owned by the spawner); absent ⇒ agy spawns fail. */
+  agy?: AgyRuntime;
+  agyWake?: { ready(entry: BotEntry): void };
 }
 
 function modelLabel(e: { model: string; effort?: string }): string {
@@ -164,7 +171,7 @@ export class SpawnerActions {
       case 'rescan':
         return { content: await this.rescan() };
       case 'help':
-        return { content: cmd.error ? `${cmd.error}\n${USAGE}` : USAGE };
+        return { content: helpReply(cmd) };
     }
   }
 
@@ -200,6 +207,7 @@ export class SpawnerActions {
       if (!entry) return `No running hand matches \`${target}\` — try \`list\`.`;
     }
     if (entry.engine === 'codex') return `**${entry.personaName}** is a Codex hand; its dialogs are not read — use \`peek\`.`;
+    if (entry.engine === 'agy') return `**${entry.personaName}** is an agy hand: it has no terminal, and its permissions follow the \`agyPermission\` policy (${this.d.config.agyPermission ?? 'allow'}${(this.d.config.agyPermission ?? 'allow') === 'allow' ? ': launched with --dangerously-skip-permissions' : ''}; any request agy still sends is answered and logged) — use \`peek\`.`;
     return `**${entry.personaName}** — ${await this.d.watcher.showDialog(entry)}`;
   }
 
@@ -247,8 +255,8 @@ export class SpawnerActions {
       // Preserve model-qualified legacy revival, but do not let latestFor pick
       // a winner when the exact persona itself belongs to distinct identities.
       const exactNames = [
-        ...(engine === 'codex' ? [] : [`Claude-Code-${slug}-${suffix}`]),
-        `[${engine === 'codex' ? 'cx' : 'cc'}-${slug}] ${suffix}`,
+        ...(engine !== 'claude' ? [] : [`Claude-Code-${slug}-${suffix}`]),
+        `[${harnessFor(engine)}-${slug}] ${suffix}`,
       ].map(handIdentityName);
       const exact = new Set(registry.all().filter(e => e.status !== 'provisioning' && e.botUserId > 0 &&
         exactNames.includes(handIdentityName(e.personaName))).map(e => e.tmuxSession));
@@ -261,7 +269,7 @@ export class SpawnerActions {
     try {
       // Only new identities are constrained by the friendly-name length limit.
       names = prior ? { personaName: prior.personaName, shortName: prior.tmuxSession }
-        : handName(cmd.model, cmd.friendly ?? suffix, engine === 'codex' ? 'cx' : 'cc', cmd.effort);
+        : handName(cmd.model, cmd.friendly ?? suffix, harnessFor(engine), cmd.effort);
     } catch { return 'Invalid hand name — use 1-24 chars of [A-Za-z0-9-], or a target from `list stopped`.'; }
     const personaName = prior?.personaName ?? names.personaName;
     const shortName = prior?.tmuxSession ?? names.shortName;
@@ -283,6 +291,7 @@ export class SpawnerActions {
     // its resolved id is a repair, not a model change.
     const modelChange = prior && resolveModel(prior.model) !== cmd.model;
     if (prior && (prior.engine ?? inferEngine(prior.model)) !== engine) {
+      if (engine === 'agy' || (prior.engine ?? inferEngine(prior.model)) === 'agy') return 'Cannot change engine: agy, Claude and Codex sessions are incompatible. Spawn a new hand with a different name instead.';
       return 'Cannot change engine: Claude and Codex sessions are incompatible. Spawn a new hand with a different name instead.';
     }
     if (prior && (modelChange || rehome) && !this.canControl(inv, prior)) return this.ownerRefusal(prior);
@@ -298,8 +307,9 @@ export class SpawnerActions {
     // Continuity: resume the same transcript when it still exists.
     const priorSession = prior?.sessionId;
     let canResume = false;
-    if (engine === 'codex') canResume = Boolean(priorSession);
-    if (priorSession && engine !== 'codex') {
+    // Codex and agy keep their sessions themselves: a stored id is the evidence.
+    if (engine === 'codex' || engine === 'agy') canResume = Boolean(priorSession);
+    if (priorSession && engine === 'claude') {
       try {
         canResume = await this.d.host.exists(this.d.watcher.transcriptPath(priorSession, workDir));
       } catch (err) {
@@ -307,9 +317,9 @@ export class SpawnerActions {
         return `Could not check **${personaName}**'s previous conversation (${(err as Error).message}) — nothing was started.`;
       }
     }
-    const sessionId = canResume ? priorSession! : engine === 'codex' ? '' : randomUUID();
+    const sessionId = canResume ? priorSession! : engine !== 'claude' ? '' : randomUUID();
     // A failed first launch may never have written a transcript — not "lost".
-    const lostContext = Boolean(prior) && !canResume && (engine === 'codex' || prior?.status !== 'failed');
+    const lostContext = Boolean(prior) && !canResume && (engine !== 'claude' || prior?.status !== 'failed');
 
     const paths = handPaths(cfg.handsDir, shortName, prior?.handDir);
     if (workDir && resolve(workDir) === resolve(paths.dir)) return 'workRoot must be separate from handsDir — refusing a non-empty working directory.';
@@ -331,7 +341,7 @@ export class SpawnerActions {
       workDir,
       workDirReady: undefined,
       nameScheme: prior ? prior.nameScheme : 'stable-v2',
-      harness: engine === 'codex' ? 'cx' : prior ? prior.harness : 'cc',
+      harness: engine === 'codex' ? 'cx' : engine === 'agy' ? 'ag' : prior ? prior.harness : 'cc',
       engine,
       model: prior?.model ?? cmd.model,
       effort: prior ? prior.effort : effort,
@@ -397,7 +407,8 @@ export class SpawnerActions {
       let seed = canResume
         ? buildResumePrompt({ ...seedCtx, awaySince: prior?.endReason ? `(${prior.endReason})` : undefined })
         : buildSeedPrompt(seedCtx);
-      if (engine === 'codex') {
+      // agy is woken like codex (spawner wake queue), so it gets the same boundary.
+      if (engine === 'codex' || engine === 'agy') {
         if (!this.d.codexBoundary) throw new Error('Codex catch-up boundary unavailable');
         const boundary = await this.d.codexBoundary({ ...entry, ...destination });
         if (!Number.isSafeInteger(boundary) || boundary < 0) throw new Error('Invalid Codex catch-up boundary');
@@ -420,9 +431,13 @@ export class SpawnerActions {
       const handDirIdentity = handDirCreated.trim() ? JSON.parse(handDirCreated) ?? undefined : undefined;
       registry.update(entry, { handDirReady: Boolean(handDirIdentity), handDirIdentity });
 
-      const startOffset = canResume && engine !== 'codex' ? (await this.d.host.size(this.d.watcher.transcriptPath(sessionId, workDir))) ?? 0 : 0;
+      const startOffset = canResume && engine === 'claude' ? (await this.d.host.size(this.d.watcher.transcriptPath(sessionId, workDir))) ?? 0 : 0;
       launched = true;
-      const launcher = engine === 'codex' ? new CodexLauncher(cfg, tmux, this.d.host) : this.d.launcher;
+      if (engine === 'agy' && !this.d.agy) throw new Error('agy is not configured: this spawner has no agy runtime');
+      const launcher = engine === 'agy'
+        ? { launch: (r: { model: string; effort?: string; sessionId: string; resume: boolean; workDir?: string; streamName: string }) =>
+          this.d.agy!.start(entry, { ...r, seed }) }
+        : engine === 'codex' ? new CodexLauncher(cfg, tmux, this.d.host) : this.d.launcher;
       const result: { warning?: string; sessionId?: string } = await launcher.launch({
         personaName,
         workDir,
@@ -443,19 +458,27 @@ export class SpawnerActions {
       let modelWarning = '';
       if (!result.warning) {
         registry.update(entry, { model: cmd.model, effort });
-        if (prior && (modelChange || prior.effort !== effort)) modelWarning = await this.renameModel(entry);
+        // agy resolves a default effort only now: the name follows what it picked.
+        if ((prior && (modelChange || prior.effort !== effort)) || (engine === 'agy' && this.displayName(entry) !== entry.personaName)) {
+          modelWarning = await this.renameModel(entry);
+        }
       } else if (modelChange || prior && prior.effort !== effort) {
-        modelWarning = '\n⚠️ Model/effort switch not confirmed; registry model/effort and bot display name kept. Inspect with `peek`.';
+        modelWarning = `\n⚠️ Model/effort switch not confirmed: \`${modelLabel({ model: cmd.model, effort })}\` was sent, but the registry keeps \`${modelLabel(entry)}\` and the bot display name is unchanged. Inspect with \`peek\`.`;
       }
       this.d.codexWake?.ready(entry);
+      this.d.agyWake?.ready(entry);
 
-      const label = modelLabel(entry);
+      // On a startup warning the registry keeps the old model: name what was sent instead.
+      const label = result.warning
+        ? `${modelLabel({ model: cmd.model, effort })} requested, not confirmed` + (engine === 'agy' ? this.agyIdNote(entry) : '')
+        : modelLabel(entry) + (engine === 'agy' ? this.agyIdNote(entry) : engine === 'claude' ? ` — ${this.claudeModelNote(entry.model)}` : '');
+      const runsIn = engine === 'agy' ? `agy acp process \`${shortName}\`` : `tmux \`${shortName}\``;
       const note = (result.warning ? `\n⚠️ ${result.warning}` : '') + modelWarning;
       if (canResume) {
-        return `Revived **${entry.personaName}** (${label}) in tmux \`${shortName}\` — same identity **and** same conversation; it is catching up on ${home(entry)}.${note}`;
+        return `Revived **${entry.personaName}** (${label}) in ${runsIn} — same identity **and** same conversation; it is catching up on ${home(entry)}.${note}`;
       }
       const amnesia = lostContext ? `\n⚠️ Its previous conversation is unavailable, so it starts fresh — same Zulip identity, no memory of before.` : '';
-      return `Spawned @**${entry.personaName}** (${label}) in tmux \`${shortName}\`, home ${home(entry)} — it should introduce itself shortly.${amnesia}${note}`;
+      return `Spawned @**${entry.personaName}** (${label}) in ${runsIn}, home ${home(entry)} — it should introduce itself shortly.${amnesia}${note}`;
     } catch (err) {
       console.error(err);
       let rollbackWarning = '';
@@ -470,23 +493,29 @@ export class SpawnerActions {
           }
         }
       }
-      const message = engine === 'codex' ? (/^Codex (needs login|startup timed out|exited during startup)/.test((err as Error).message) ? (err as Error).message : 'Codex launch failed; ask an operator to inspect the logs.') : (err as Error).message;
+      const message = engine === 'agy' ? (/^agy /.test((err as Error).message) ? (err as Error).message : 'agy launch failed; ask an operator to inspect the logs.')
+        : engine === 'codex' ? (/^Codex (needs login|startup timed out|exited during startup)/.test((err as Error).message) ? (err as Error).message : 'Codex launch failed; ask an operator to inspect the logs.') : (err as Error).message;
       log(`spawn of ${personaName} failed: ${message}`);
       const kept = entry.botUserId ? ` Its Zulip bot (${entry.botEmail}) is kept, so a retry reuses it.` : '';
       if (launched) {
         try {
-          await tmux.killSession(shortName);
+          if (engine === 'agy') await this.d.agy?.stop(shortName);
+          else await tmux.killSession(shortName);
         } catch (killErr) {
           // Never mark a possibly-running session as failed: it would drop out
           // of capacity and sweeps. The reaper retries the kill.
           log(`cleanup kill ${shortName}: ${(killErr as Error).message}`);
           registry.update(entry, { status: 'cleanup', endReason: `spawn failed: ${message}` });
           this.d.codexWake?.ready(entry);
-          return `Spawn of **${personaName}** failed: ${message}\n⚠️ Its tmux session could not be confirmed stopped; I'll keep retrying. The name stays taken until then.${rollbackWarning}`;
+          this.d.agyWake?.ready(entry);
+          // agy says why (some leftovers no retry can settle: what an operator does).
+          const why = engine === 'agy' ? ` (${(killErr as Error).message})` : '';
+          return `Spawn of **${personaName}** failed: ${message}\n⚠️ Its ${engine === 'agy' ? 'agy process' : 'tmux session'} could not be confirmed stopped${why}; I'll keep retrying. The name stays taken until then.${rollbackWarning}`;
         }
       }
       registry.update(entry, { status: 'failed', endReason: `spawn failed: ${message}` });
       this.d.codexWake?.ready(entry);
+      this.d.agyWake?.ready(entry);
       return `Spawn of **${personaName}** failed: ${message}${kept}${rollbackWarning}`;
     }
   }
@@ -529,7 +558,7 @@ export class SpawnerActions {
     let fullName: string;
     try {
       // Keep the existing label (including effort); only the friendly part changes.
-      handName(entry.model, friendly, entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort);
+      handName(entry.model, friendly, entry.harness ?? harnessFor(entry.engine), entry.effort);
       fullName = entry.personaName.startsWith('[')
         ? entry.personaName.replace(/^(\[[^\]]+\] ).+$/, `$1${friendly}`)
         : modelDisplayName({ ...entry, friendlyName: friendly }, entry.model);
@@ -552,11 +581,33 @@ export class SpawnerActions {
     return `Renamed **${oldName}** to **${fullName}**. Old names remain aliases; same bot, session, workdir and conversation.`;
   }
 
+  /** The display name the hand should carry now. An agy hand on agy's
+   *  default effort shows the effort agy resolved (from the confirmed model
+   *  id), not `d`; an id without an effort suffix keeps the stored one. */
+  private displayName(entry: BotEntry): string {
+    const id = entry.engine === 'agy' ? this.d.agy?.modelId(entry.tmuxSession) : undefined;
+    return modelDisplayName(entry, entry.model, (id && splitAgyModel(id).effort) || entry.effort);
+  }
+
+  /** Claude reads no model back at launch or on `/model`: the CLI takes the
+   *  id as given and only its first reply would fail on a bad one. */
+  private claudeModelNote(model: string): string {
+    return `model as requested, unverified${nonClaudeModelError(model) ? '; it names another engine\'s model (`engine=claude`)' : ''}`;
+  }
+
+  /** `; agy id …` for replies, saying so when agy listed no models and the
+   *  id was therefore sent as asked, with agy choosing the effort. */
+  private agyIdNote(entry: BotEntry, id = this.d.agy?.modelId(entry.tmuxSession)): string {
+    if (!id) return '';
+    const unlisted = !this.d.agy?.models(entry)?.length && !splitAgyModel(id).effort;
+    return `; agy id \`${id}\`${unlisted ? ' — agy listed no models, so this id was sent as asked and agy picks its effort' : ''}`;
+  }
+
   /** Model truth is committed before the cosmetic rename. A PATCH failure must
    * never roll back a successful session switch or lose the existing bot. */
   private async renameModel(entry: BotEntry): Promise<string> {
     try {
-      const fullName = modelDisplayName(entry, entry.model);
+      const fullName = this.displayName(entry);
       await this.d.provisioner.rename(entry.botUserId, fullName);
       this.d.registry.update(entry, {
         nameAliases: [...new Set([...(entry.nameAliases ?? []), entry.personaName])],
@@ -572,12 +623,19 @@ export class SpawnerActions {
   private async model(inv: Invocation, cmd: Command & { kind: 'model' }): Promise<string> {
     const entry = this.d.registry.findAlive(cmd.target);
     if (!entry) return `No running hand matches \`${cmd.target}\` — try \`list\`.`;
+    // Menu answers come from the CLI's own list and skip this check.
+    if (cmd.model && !cmd.anyClaudeId && (entry.engine ?? inferEngine(entry.model)) === 'claude' && inferEngine(cmd.model) === 'claude') {
+      const unknown = nonClaudeModelError(cmd.model);
+      if (unknown) return `${unknown.replace('add `engine=claude`', `use \`model ${this.d.registry.commandTarget(entry)} ${cmd.model} engine=claude\``)} Nothing was changed.`;
+    }
     return this.modelEntry(inv, entry, cmd);
   }
 
   private async modelEntry(inv: Invocation, entry: BotEntry, cmd: { model?: string; effort?: string }): Promise<string> {
     if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
     const engine = entry.engine ?? inferEngine(entry.model);
+    if (engine === 'agy') return this.agyModel(entry, cmd);
+    if (cmd.model && inferEngine(cmd.model) === 'agy') return 'Cannot change engine: agy, Claude and Codex sessions are incompatible; spawn a new hand instead.';
     if (cmd.model && inferEngine(cmd.model) !== engine) return 'Cannot change engine: Claude and Codex sessions are incompatible; spawn a new hand instead.';
     if (entry.pendingQuestion) return 'Answer or dismiss the pending question before changing model.';
     if (cmd.effort && cmd.model) {
@@ -603,10 +661,38 @@ export class SpawnerActions {
       }
       this.d.registry.update(entry, { model: result.model, effort: engine === 'codex' ? result.effort : entry.effort });
       const warning = await this.renameModel(entry);
-      return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\` without stopping; same session and workdir.${warning}`;
+      // Claude echoes the id it was given; whether the model exists shows at its next reply.
+      const unverified = engine === 'claude' ? ` (${this.claudeModelNote(entry.model)})` : '';
+      return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\`${unverified} without stopping; same session and workdir.${warning}`;
     } catch (err) {
       return `Could not change **${entry.personaName}**'s model: ${(err as Error).message}. No model/name update recorded.`;
     }
+  }
+
+  /** agy: ACP session/set_model on the live session. The family + effort
+   *  resolve to one of the ids agy lists; effort-only keeps the family. */
+  private async agyModel(entry: BotEntry, cmd: { model?: string; effort?: string }): Promise<string> {
+    if (!this.d.agy) return 'agy is not configured on this spawner.';
+    if (!cmd.model && cmd.effort === undefined) {
+      const models = this.d.agy.models(entry);
+      const id = this.d.agy.modelId(entry.tmuxSession);
+      return models?.length
+        ? `**${entry.personaName}** runs \`${modelLabel(entry)}\`${id ? ` (agy id \`${id}\`)` : ''}. agy offers: ${models.map((m) => `\`${m}\``).join(', ')} — \`model ${this.d.registry.commandTarget(entry)} <model> [effort=low|medium|high|xhigh|default]\` switches.`
+        : `**${entry.personaName}** runs \`${modelLabel(entry)}\`; agy did not list its models.`;
+    }
+    // agy's own claude-* ids are reachable on an agy hand when agy lists them.
+    if (cmd.model && inferEngine(cmd.model) !== 'agy' && !this.d.agy.offers(entry, cmd.model)) {
+      return 'Cannot change engine: agy, Claude and Codex sessions are incompatible; spawn a new hand instead.';
+    }
+    let set: { model: string; effort?: string; modelId: string };
+    try {
+      set = await this.d.agy.setModel(entry, cmd.model, cmd.effort);
+    } catch (err) {
+      return `Could not change **${entry.personaName}**'s model: ${(err as Error).message}. No model/name update recorded.`;
+    }
+    this.d.registry.update(entry, { model: set.model, effort: set.effort });
+    const warning = await this.renameModel(entry);
+    return `Changed **${entry.personaName}** to \`${modelLabel(entry)}\` (${this.agyIdNote(entry, set.modelId).slice(2)}) without stopping; same session and workdir.${warning}`;
   }
 
   private async answerModel(inv: Invocation, entry: BotEntry, spec: string): Promise<string> {
@@ -633,7 +719,7 @@ export class SpawnerActions {
     const now = Date.now();
     const rows = alive.map(e => [
       listIdentity(e, this.d.registry), listText(modelLabel(e)), listHome(e),
-      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : ''),
+      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : '') + (e.degraded ? ' · ⚠️ degraded (agy session not restored)' : ''),
       listText(String(e.spawnedBy?.username || e.spawnedBy?.userId || 'unknown')),
     ]);
     return `${alive.length}/${this.d.config.maxSessions} hands:\n` + listTable(false, rows);
@@ -796,18 +882,22 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
     const entry = this.d.registry.findAlive(target);
     if (!entry) return `No running hand matches \`${target}\` — try \`list\`.`;
     try {
-      await this.d.tmux.killSession(entry.tmuxSession);
+      if (entry.engine === 'agy') {
+        if (!this.d.agy) throw new Error('agy is not configured on this spawner');
+        await this.d.agy.stop(entry.tmuxSession);
+      } else await this.d.tmux.killSession(entry.tmuxSession);
     } catch (err) {
       return `Could not stop **${entry.personaName}**: ${(err as Error).message} — it is still registered as running.`;
     }
     this.d.registry.update(entry, { status: 'reaped', endReason: `stopped by ${inv.invoker.name} (${inv.invoker.userId})` });
-    return `Stopped **${entry.personaName}**. Identity and conversation kept — \`spawn ${entry.model} name=${this.d.registry.commandTarget(entry)}\` revives it.`;
+    return `Stopped **${entry.personaName}**. Identity and conversation kept — \`${reviveCommand(entry.model, entry.engine, this.d.registry.commandTarget(entry))}\` revives it.`;
   }
 
   /** Private by default; explicit here uses the ordinary invocation reply route. */
   private async peek(target: string, wantLines?: number, here = false): Promise<ActionResult> {
     const entry = this.d.registry.findAlive(target);
     if (!entry) return { content: `No running hand matches \`${target}\` — try \`list\`.`, private: !here };
+    if (entry.engine === 'agy') return { private: !here, content: this.peekAgy(entry, wantLines ?? PEEK_DEFAULT_LINES) };
     const tmux = this.d.tmux;
     if (!(await tmux.hasSession(entry.tmuxSession))) {
       return { content: `**${entry.personaName}**'s tmux session is gone — it'll be marked reaped on the next sweep.`, private: !here };
@@ -836,6 +926,27 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
       `up ${uptime === undefined ? '?' : formatDuration(uptime)} · last public activity ${formatIdle(idleMin)} ago · spawned by ${entry.spawnedBy?.username ?? 'unknown'}`,
     ].join('\n');
     return { private: !here, content: `${header}\n\`\`\`text\n${tail.replace(/```/g, "'''")}\n\`\`\`${note}` };
+  }
+
+  /** agy has no terminal: the tail of what the spawner saw over ACP. */
+  private peekAgy(entry: BotEntry, want: number): string {
+    const view = this.d.agy?.peek(entry.tmuxSession, want);
+    if (!view) return `**${entry.personaName}**'s agy process is not managed by this spawner run${entry.degraded ? ` (degraded: ${entry.degraded})` : ''}.`;
+    const idleMin = Math.round((Date.now() - Date.parse(entry.lastActivity)) / 60_000);
+    const state = entry.degraded ? `degraded: ${entry.degraded}` : !view.running ? 'agy process not running' : view.busy ? 'working on a turn' : 'idle';
+    const usage = (view.usage === undefined ? '' : ` · context ${usageSummary(view.usage)}`) +
+      (view.turnUsage === undefined ? '' : ` · last turn ${usageSummary(view.turnUsage)}`);
+    const header = [
+      `**${entry.personaName}** (${modelLabel(entry)}${view.modelId ? `; agy id \`${view.modelId}\`` : ''}) — agy acp \`${entry.tmuxSession}\`${view.version ? ` (${view.version})` : ''}, home ${home(entry)}`,
+      `${state} · up ${formatDuration(view.uptimeSec)} · last public activity ${formatIdle(idleMin)} ago · spawned by ${entry.spawnedBy?.username ?? 'unknown'}${usage}`,
+    ].join('\n');
+    let tail = view.lines.filter((l) => l.trim()).join('\n');
+    let note = '';
+    if (tail.length > PEEK_INLINE_BUDGET) {
+      tail = tail.slice(-PEEK_INLINE_BUDGET);
+      note = `\n_showing the last ${tail.split('\n').length} lines — more did not fit one message._`;
+    }
+    return `${header}\n\`\`\`text\n${(tail || '(nothing yet)').replace(/```/g, "'''")}\n\`\`\`${note}`;
   }
 
   /** Deliver an answer into a blocked dialog. Pending state is cleared by the
@@ -971,6 +1082,7 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
     const entry = this.d.registry.findAlive(target);
     if (!entry) return `No running hand matches \`${target}\` — try \`list\`.`;
     if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
+    if (entry.engine === 'agy') return `**${entry.personaName}** is an agy hand: it has no terminal to send keys to. Mention it in its home topic, or \`stop\` it.`;
     // Raw keys are bound to nothing on screen — but they are this hand's: they
     // go to its own pane (by id), or nowhere.
     let own: string;

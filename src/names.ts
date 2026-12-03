@@ -17,8 +17,13 @@ export function effortAbbreviation(effort?: string): string {
   return abbreviation;
 }
 
-/** Harness label is separate from the model; infer cc/cx unless explicitly selected. */
-export function handName(model: string, friendly: string, harness = inferEngine(model) === 'codex' ? 'cx' : 'cc', effort?: string) {
+/** Display/tmux prefix per engine: cc (claude), cx (codex), ag (agy). */
+export function harnessFor(engine?: string): string {
+  return engine === 'codex' ? 'cx' : engine === 'agy' ? 'ag' : 'cc';
+}
+
+/** Harness label is separate from the model; infer cc/cx/ag unless explicitly selected. */
+export function handName(model: string, friendly: string, harness = harnessFor(inferEngine(model)), effort?: string) {
   if (!/^[a-z0-9-]+$/.test(harness) || !/^[A-Za-z0-9-]{1,24}$/.test(friendly)) throw new Error('bad hand name');
   const label = `${harness}-${modelSlug(model)}`;
   const personaName = `[${label}/${effortAbbreviation(effort)}] ${friendly}`;
@@ -27,12 +32,15 @@ export function handName(model: string, friendly: string, harness = inferEngine(
   return { personaName, shortName };
 }
 
-/** Display name only: never derive persistent paths from a changed model. */
-export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string): string {
-  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
+/** Display name only: never derive persistent paths from a changed model.
+ *  `effort` is the effort to show (default: the stored one); agy hands show
+ *  the effort agy actually resolved, which a stored "default" does not name. */
+export function modelDisplayName(entry: { personaName: string; suffix: string; friendlyName?: string; harness?: string; engine?: string; effort?: string }, model: string, effort = entry.effort): string {
+  const harness = entry.harness ?? harnessFor(entry.engine);
+  if (entry.friendlyName !== undefined) return handName(model, entry.friendlyName, harness, effort).personaName;
   const bracket = entry.personaName.match(/^\[[^\]]+\] (.+)$/);
-  if (bracket) return handName(model, bracket[1], entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
-  return handName(model, entry.suffix, entry.harness ?? (entry.engine === 'codex' ? 'cx' : 'cc'), entry.effort).personaName;
+  if (bracket) return handName(model, bracket[1], harness, effort).personaName;
+  return handName(model, entry.suffix, harness, effort).personaName;
 }
 
 /** The reserved `hand:` prefix is case-insensitive; the encoded tmux name is exact. */

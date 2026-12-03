@@ -9,9 +9,9 @@
  * to fill in. Secrets never live here: the two zuliprc files are referenced
  * by path.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export interface SpawnerConfig {
   /** zuliprc of the spawner's own bot — listens for commands, posts replies. */
@@ -85,6 +85,24 @@ export interface SpawnerConfig {
   /** Claude Code CLI, absolute path as the agents user sees it. */
   claudeBin: string;
   codexBin?: string;
+  /** Antigravity CLI (`agy`) for `ag-` hands, absolute path as the agents user sees it (default `agy`). */
+  agyBin?: string;
+  /** HOME (and XDG dirs) agy runs with — where its login lives. Must be
+   *  outside `agentsHome`, readable by the agents user; the login is never
+   *  copied into the hands' HOME. Unset ⇒ agy hands cannot start. */
+  agyHome?: string;
+  /** agy permissions. `allow` (default, YOLO like codex/claude hands):
+   *  `agy acp --dangerously-skip-permissions`, and any request agy still sends
+   *  is answered allow_once. `deny`: launched without the flag, requests are
+   *  answered reject_once. Every answer is logged. */
+  agyPermission?: 'allow' | 'deny';
+  /** Per-turn idle-progress timeout for agy hands (ms): no ACP event for this
+   *  long, and no tool call running, ⇒ session/cancel and a notice (a turn
+   *  agy does not end after it degrades the hand). Default 600000 (10 min);
+   *  0 disables. */
+  agyTurnIdleMs?: number;
+  /** Optional hard cap on one agy turn (ms), tool calls included; same handling. Default off (0/unset). */
+  agyTurnMaxMs?: number;
   /** node binary that runs zulip_mcp under the bridge. */
   nodeBin: string;
   /** zulip_mcp entry point (build/index.js). */
@@ -190,5 +208,58 @@ export function loadConfig(): SpawnerConfig {
     throw new Error('agentsUser is unset — set it (hands run as that OS user), or set "devMode": true to run hands as this user on a dev machine');
   }
   if (cfg.agentsUser && cfg.devMode) throw new Error('set either agentsUser or devMode, not both');
+  validateAgyConfig(cfg);
   return cfg;
+}
+
+/**
+ * Canonical form of a path that may not exist yet: realpath of the deepest
+ * existing ancestor (symlinks resolved), plus the remaining components.
+ * Anything other than "does not exist" (e.g. EACCES) fails closed.
+ */
+function canonicalPath(p: string): string {
+  const missing: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(realpathSync(cur), ...missing.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw new Error(`cannot verify where ${p} resolves (${code ?? (err as Error).message})`);
+      const parent = dirname(cur);
+      if (parent === cur) return join(cur, ...missing.reverse());
+      missing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** `child` is `parent` or below it, compared component by component. */
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
+/**
+ * agy's login HOME must stay apart from the hands' HOME (never inside it).
+ * Checked on both the spelled and the canonical (symlink-resolved) paths, so
+ * neither an in-tree name like `..agy` nor a symlink pointing into
+ * agentsHome passes. Re-checked at every agy launch.
+ */
+export function validateAgyConfig(cfg: Pick<SpawnerConfig, 'agyHome' | 'agentsHome' | 'agyPermission' | 'agyTurnIdleMs' | 'agyTurnMaxMs'>): void {
+  if (cfg.agyPermission !== undefined && cfg.agyPermission !== 'allow' && cfg.agyPermission !== 'deny') {
+    throw new Error('agyPermission must be "allow" or "deny"');
+  }
+  for (const key of ['agyTurnIdleMs', 'agyTurnMaxMs'] as const) {
+    const v = cfg[key];
+    if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0)) throw new Error(`${key} must be a whole number of milliseconds (0 = off)`);
+  }
+  if (cfg.agyHome === undefined) return;
+  if (typeof cfg.agyHome !== 'string' || !isAbsolute(cfg.agyHome)) throw new Error('agyHome must be an absolute path');
+  const refuse = () => new Error('agyHome must be outside agentsHome (symlinks resolved): the agy login is never placed in the hands\' HOME');
+  // As spelled first (no filesystem access needed to refuse), then canonical.
+  if (within(resolve(cfg.agentsHome), resolve(cfg.agyHome))) throw refuse();
+  const homes = [resolve(cfg.agentsHome), canonicalPath(cfg.agentsHome)];
+  const agy = [resolve(cfg.agyHome), canonicalPath(cfg.agyHome)];
+  if (homes.some((h) => agy.some((g) => within(h, g)))) throw refuse();
 }

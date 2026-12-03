@@ -5,6 +5,7 @@ import { after } from 'node:test';
 import { SpawnerActions, type Invocation } from '../src/actions.js';
 import type { Invoker, Where } from '../src/auth.js';
 import { parseCommand, modelsListing } from '../src/commands.js';
+import { enginesHelp, overviewHelp } from '../src/help.js';
 import { LocalHost } from '../src/host.js';
 import { ClaudeLauncher } from '../src/launcher.js';
 import type { Notifier } from '../src/notifier.js';
@@ -245,5 +246,8 @@ test('models and help models return the capability listing through actions', asy
   const direct = await run('models');
   assert.equal(direct.content, modelsListing());
   assert.deepEqual(await run('help models'), direct);
-  assert.match((await run('help')).content, /Codex efforts:/);
+  assert.equal((await run('help')).content, overviewHelp());
+  assert.equal((await run('help engines')).content, enginesHelp());
+  const refused = (await run('spawn opus-5-5 effort=turbo')).content;
+  assert.match(refused, /^effort `turbo` not supported — [^\n]* — see `help spawn`$/);
 });

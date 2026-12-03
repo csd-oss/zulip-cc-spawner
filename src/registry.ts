@@ -56,12 +56,16 @@ export interface BotEntry {
   workDirAdoption?: DirectoryIdentity;
   nameScheme?: 'bracket-v1' | 'stable-v2';
   harness?: string;
-  engine?: 'claude' | 'codex';
+  engine?: 'claude' | 'codex' | 'agy';
   model: string;
   /** Reasoning effort this launch ran with; re-passed on revival (CC does not restore it). */
   effort?: string;
   /** Claude Code conversation id — assigned at first launch, --resume'd on revival. */
   sessionId: string;
+  /** agy only: the session could not be restored after its process exited
+   *  or the spawner restarted; mentions are not delivered (never replaced by
+   *  a fresh session). Cleared by stop + spawn (a new launch record). */
+  degraded?: string;
   /** Inclusive model-owned backscroll boundary; wake owns only newer ids. */
   codexCatchupThrough?: number;
   /** Unknown for some historical hands; revival must never assign a creator. */

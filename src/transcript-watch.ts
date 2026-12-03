@@ -173,7 +173,7 @@ export class TranscriptWatcher {
 
   async sweep(): Promise<void> {
     for (const entry of this.registry.alive()) {
-      if (entry.engine === 'codex') continue;
+      if (entry.engine === 'codex' || entry.engine === 'agy') continue;
       try {
         await this.check(entry);
       } catch (err) {
@@ -675,7 +675,7 @@ export class TranscriptWatcher {
   async rescanDialogs(): Promise<string[]> {
     const lines: string[] = [];
     for (const entry of this.registry.alive()) {
-      if (entry.engine === 'codex') continue;
+      if (entry.engine === 'codex' || entry.engine === 'agy') continue;
       let dialog: PaneDialog;
       try {
         dialog = await this.readDialog(entry);
