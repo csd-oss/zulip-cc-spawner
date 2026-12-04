@@ -6,7 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { AcpClosedError, AcpConnection, AcpError, AcpProtocolError, methodNotFound } from '../src/acp.js';
 import { SpawnerActions } from '../src/actions.js';
-import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
+import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary, turnError, oneLine } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
 import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel } from '../src/commands.js';
@@ -16,7 +16,7 @@ import { handPaths } from '../src/handfiles.js';
 import { LocalHost } from '../src/host.js';
 import { ClaudeLauncher } from '../src/launcher.js';
 import { handName } from '../src/names.js';
-import type { Notifier } from '../src/notifier.js';
+import { announced, type Notifier } from '../src/notifier.js';
 import type { Provisioner } from '../src/provision.js';
 import { Reaper } from '../src/reaper.js';
 import { Registry, type BotEntry } from '../src/registry.js';
@@ -591,6 +591,8 @@ function inproc(o: { rejectSet?: boolean; hangLoad?: boolean; hangVersion?: bool
               active = m.params.modelId; return reply({});
             case 'session/prompt':
               if (m.params.prompt[0].text === 'die') return exitFake(c, 3);
+              // Some output, as any real turn has: a turn without any is reported.
+              c.send({ method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok\n' } } } });
               return reply({ stopReason: active });
           }
         });
@@ -1117,6 +1119,326 @@ test('silent turn: a refused permission or failed tool with no post ends in one 
   await last;
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(both.posts.length, 1);
+});
+
+// ── A turn that ends on an error agy reports (quota/429, transport, …) ──
+// How agy reports a failed model call over ACP could not be probed without
+// spending quota, so every error the spawner can see is reported the same
+// way: a JSON-RPC error on session/prompt, an error in the result or as its
+// stopReason, an "error" session/update. The notice leads with that error's
+// code and message as one line; "quota" only from a structured 429 /
+// RESOURCE_EXHAUSTED, never from text.
+const AGY_429 = 'agent executor error: transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED: Individual quota reached for user someone@example.com on model gemini-4-neon-high. Resets in 4h27m21s.';
+const HAND = '⚠️ **[ag-gemini-4-neo/d] scout** (agy)';
+const ERR = (line: string) => `${HAND} turn ended on an error: \`${line}\`.`;
+const NOTHING = ' It posted nothing this turn — mention it to continue.';
+const NOTHING_QUOTA = ' It posted nothing this turn — mention it to continue once the quota has reset.';
+const EARLIER = ' Earlier in the turn: `File repos/app/test/held-turn.test.ts` failed (+1 more — see `peek`).';
+/** Each shape's error line (agy's text, as given: none of it is a structured status). */
+const SHAPES: Record<string, string> = { stop: AGY_429, stopraw: `stopReason ${AGY_429}`, update: AGY_429, rpc: '-32603: agent executor error' };
+const isAnnounced = (code: number) => (err: Error) => err instanceof AcpError && err.code === code && announced(err);
+
+test('turn error: two recovered tool failures, then an error ⇒ one notice leading with the error, setbacks second (every shape)', async () => {
+  for (const [shape, line] of Object.entries(SHAPES)) {
+    const s = setup();
+    const rt = s.runtime({ postGraceMs: 50 });
+    await start(s, rt);
+    await rt.idle('ag-scout');
+    const p = rt.prompt(s.entry, `fix it FAILFILES PROVERR=${shape}`);
+    // An RPC error without a structured status rejects as before — announced, so no second notice.
+    if (shape === 'rpc') await assert.rejects(p, isAnnounced(-32603));
+    else await p;
+    await until(() => s.posts.length > 0);
+    await new Promise((r) => setTimeout(r, 100));
+    // agy's text says 429 and RESOURCE_EXHAUSTED: still no quota wording.
+    assert.deepEqual(s.posts, [`${ERR(line)}${EARLIER}${NOTHING}`], shape);
+    assert.ok(rt.peek('ag-scout', 50)!.lines.join('\n').includes(`— turn ended on an error: ${line}; notice sent`), shape);
+    // The hand keeps working: the next mention is an ordinary turn.
+    await rt.prompt(s.entry, 'plain');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(s.posts.length, 1, shape);
+    await rt.stop('ag-scout');
+  }
+});
+
+test('turn error: a lone error (no setbacks) yields a notice; no output at all yields the unchanged hint', async () => {
+  for (const [shape, line] of Object.entries(SHAPES)) {
+    const s = setup();
+    const rt = s.runtime({ postGraceMs: 50 });
+    await start(s, rt);
+    await rt.idle('ag-scout');
+    await rt.prompt(s.entry, `again PROVERR=${shape}`).catch(() => {});
+    await until(() => s.posts.length > 0);
+    assert.deepEqual(s.posts, [`${ERR(line)}${NOTHING}`], shape);
+    await rt.stop('ag-scout');
+  }
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  await rt.prompt(s.entry, 'QUIET PROVERR=none');
+  await until(() => s.posts.length > 0);
+  assert.deepEqual(s.posts, [`${HAND} turn ended: agy reported no output from the model (possibly a provider error such as a used-up quota — see \`peek\`).${NOTHING}`]);
+  await rt.stop('ag-scout');
+});
+
+test('turn error: quota only from a structured 429 / RESOURCE_EXHAUSTED, reset only from a structured field', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  // A Google API error object in data.error with RetryInfo: resolves, quota, reset.
+  await rt.prompt(s.entry, 'x PROVERR=rpc:google');
+  await until(() => s.posts.length === 1);
+  const google = '429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric requests. Resets in 2h5m. (-32603: model call failed)';
+  assert.equal(s.posts[0], `${ERR(google)} Quota or rate limit reached, resets in ~2h5m.${NOTHING_QUOTA}`);
+  // The same without RetryInfo: the reset in its text is not read.
+  await rt.prompt(s.entry, 'x PROVERR=rpc:googletext');
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${ERR(google)} Quota or rate limit reached.${NOTHING_QUOTA}`);
+  // "429 Too Many Requests" only in the message text: the error, not quota (and it rejects).
+  await assert.rejects(rt.prompt(s.entry, 'x PROVERR=rpc:tmr'), isAnnounced(-32603));
+  await until(() => s.posts.length === 3);
+  assert.equal(s.posts[2], `${ERR('-32603: 429 Too Many Requests for account private@example.test')}${NOTHING}`);
+  // The hand posted before the error: the turn was still cut short.
+  const p = rt.prompt(s.entry, 'x PAUSE300 PROVERR=stop');
+  await until(() => s.log().some((l) => l.ev === 'pause'));
+  rt.onMessage({ sender_id: s.entry.botUserId });
+  await p;
+  await until(() => s.posts.length === 4);
+  assert.equal(s.posts[3], `${ERR(AGY_429)} Its last post may be unfinished — mention it to continue.`);
+  await rt.stop('ag-scout');
+});
+
+test('turn error (R3 witnesses): echoed "HTTP 429" over a data.error 503 is that 503; -32603 ENOENT is the error, no provider wording; RPC code 429 is quota', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  // RPC 429 on the first prompt: one quota notice, not "did not finish its first turn".
+  await start(s, rt, 'seed RPC429');
+  await until(() => s.posts.length > 0);
+  await rt.idle('ag-scout');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(s.posts, [`${ERR('429: Too Many Requests')} Quota or rate limit reached.${NOTHING_QUOTA}`]);
+  // Input echoed in the error says HTTP 429; the structured status is 503.
+  await rt.prompt(s.entry, 'please document HTTP 429 handling ECHO429');
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${ERR('503 UNAVAILABLE: upstream unavailable (-32603: Request for "please document HTTP 429 handling ECHO429" failed)')}${NOTHING}`);
+  assert.doesNotMatch(s.posts[1], /quota/i);
+  // agy's own filesystem failure: rejects as before, shown once, no provider/quota wording.
+  await assert.rejects(rt.prompt(s.entry, 'x LOCALFILE'), isAnnounced(-32603));
+  await until(() => s.posts.length === 3);
+  assert.equal(s.posts[2], `${ERR('ENOENT: session directory not found (-32603: Could not save session)')}${NOTHING}`);
+  assert.doesNotMatch(s.posts[2], /quota|provider|model call/i);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(s.posts.length, 3);
+  await rt.stop('ag-scout');
+});
+
+test('turn error (R4 witnesses): the explicit error wins over a bare stopReason; later model output clears an error update, a bare end does not', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  const UPD = `${ERR('429: capacity reached')} Quota or rate limit reached, resets in ~1m.`;
+  // BOTH: error update, then a result with only stopReason "error": the update is named.
+  await rt.prompt(s.entry, 'QUIET UPD429 BOTH');
+  await until(() => s.posts.length === 1);
+  assert.equal(s.posts[0], `${UPD}${NOTHING_QUOTA}`);
+  assert.doesNotMatch(s.posts[0], /stopReason/);
+  // A bare end_turn after the update: still that error.
+  await rt.prompt(s.entry, 'QUIET UPD429');
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${UPD}${NOTHING_QUOTA}`);
+  // An empty thought chunk is not the model going on.
+  await rt.prompt(s.entry, 'QUIET UPD429 THOUGHTEMPTY');
+  await until(() => s.posts.length === 3);
+  assert.equal(s.posts[2], `${UPD}${NOTHING_QUOTA}`);
+  // RECOVER: a thought after the update — the model carried on: no error notice.
+  await rt.prompt(s.entry, 'QUIET UPD429 THOUGHT');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(s.posts.length, 3);
+  // A bare stopReason "error" alone is still the fallback.
+  await rt.prompt(s.entry, 'QUIET PROVERR=stopraw');
+  await until(() => s.posts.length === 4);
+  assert.match(s.posts[3], /turn ended on an error: `stopReason /);
+  await rt.stop('ag-scout');
+});
+
+test('turn error (R4 witnesses): an earlier error update does not make a later local RPC failure resolve', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  const LOCAL = `${ERR('ENOENT: session directory not found (-32603: Could not save session)')}${NOTHING}`;
+  await assert.rejects(rt.prompt(s.entry, 'x LOCALFILE'), isAnnounced(-32603));
+  await until(() => s.posts.length === 1);
+  await assert.rejects(rt.prompt(s.entry, 'x ERRUPDATE LOCALFILE'), isAnnounced(-32603));
+  await until(() => s.posts.length === 2);
+  assert.deepEqual(s.posts, [LOCAL, LOCAL]);
+  // The same for an update with a structured 429 before an unrelated -32603.
+  await assert.rejects(rt.prompt(s.entry, 'x ERRUPDATE WORDYFAIL'), isAnnounced(-32603));
+  await until(() => s.posts.length === 3);
+  assert.equal(s.posts[2], `${ERR('-32603: Internal error')}${NOTHING}`);
+  await rt.stop('ag-scout');
+});
+
+test('turn error (R4 witnesses): structured fields on the RPC error itself reach the notice over the wire; "429" and 429 decide alike', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  // EXTSTATUS: status and retryAfter on the error object: quota with reset, and the wake resolves.
+  await rt.prompt(s.entry, 'x EXTSTATUS');
+  await until(() => s.posts.length === 1);
+  assert.equal(s.posts[0], `${ERR('-32603 RESOURCE_EXHAUSTED: request refused')} Quota or rate limit reached, resets in ~1m.${NOTHING_QUOTA}`);
+  // STRSTATUS: data.error.httpStatus "429": quota, and resolves like a numeric 429.
+  await rt.prompt(s.entry, 'x STRSTATUS');
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${ERR('429: capacity reached (-32603: request refused)')} Quota or rate limit reached.${NOTHING_QUOTA}`);
+  await rt.stop('ag-scout');
+});
+
+test('turn error (R4 witness): a notice the notifier did not confirm does not suppress the first-turn fallback', async () => {
+  const s = setup();
+  const attempts: string[] = [];
+  s.notifier.postHome = async (_e, text) => {
+    attempts.push(text);
+    if (attempts.length === 1) return undefined;
+    s.posts.push(text);
+    return 123;
+  };
+  const rt = s.runtime({ postGraceMs: 5 });
+  await start(s, rt, 'LOCALFILE');
+  await until(() => s.posts.length === 1);
+  await rt.idle('ag-scout');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(s.posts, [`⚠️ **${s.entry.personaName}** did not finish its first turn (session/prompt failed (-32603): Could not save session).`]);
+  assert.match(rt.peek('ag-scout', 50)!.lines.join('\n'), /turn ended on an error: ENOENT/);
+  // A confirmed notice still suppresses it.
+  await assert.rejects(rt.prompt(s.entry, 'x LOCALFILE'), isAnnounced(-32603));
+  await until(() => s.posts.length === 2);
+  await rt.stop('ag-scout');
+});
+
+test('turn error: JSON-RPC protocol errors still reject, and are shown once (no generic wake notice on top)', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  await assert.rejects(rt.prompt(s.entry, 'x BADPARAMS'), isAnnounced(-32602));
+  await until(() => s.posts.length === 1);
+  assert.equal(s.posts[0], `${ERR('-32602: Invalid params')}${NOTHING}`);
+  await assert.rejects(rt.prompt(s.entry, 'x WORDYFAIL'), isAnnounced(-32603));
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${ERR('-32603: Internal error')}${NOTHING}`);
+  // An error update earlier in the turn: the RPC error the turn ended on is the one shown.
+  await assert.rejects(rt.prompt(s.entry, 'x ERRUPDATE BADPARAMS'), isAnnounced(-32602));
+  await until(() => s.posts.length === 3);
+  assert.equal(s.posts[2], `${ERR('-32602: Invalid params')}${NOTHING}`);
+  // Through the wake queue: the rejection posts no AGY_FAILURE besides the notice.
+  const m = { id: 5, type: 'stream', stream_id: 7, subject: 't', sender_id: 1, sender_full_name: 'Tester', content: 'x BADPARAMS', flags: ['mentioned'] } as ZulipMessage;
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const wake = new CodexWake(s.registry, s.notifier, async () => m, (e, t) => rt.prompt(e, t), async () => {}, Date.now, 'agy', AGY_FAILURE);
+  wake.onMessage(m);
+  await wake.drain();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(s.posts.slice(3), [`${ERR('-32602: Invalid params')}${NOTHING}`]);
+  // The hand still works.
+  await rt.prompt(s.entry, 'plain');
+  assert.match(rt.peek('ag-scout', 50)!.lines.join('\n'), /turn failed: session\/prompt failed \(-32602\): Invalid params/);
+  assert.equal(s.posts.length, 4);
+  await rt.stop('ag-scout');
+});
+
+test('turn error: the model\'s text is never taken for one — prose naming RESOURCE_EXHAUSTED, cancelled, agy\'s error line as message text', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  await rt.prompt(s.entry, 'QUIET PROSE');
+  await rt.prompt(s.entry, 'QUIET PROSECANCEL');
+  await rt.prompt(s.entry, 'x QUOTEERR');
+  for (const shape of ['chunk', 'split']) await rt.prompt(s.entry, `x PROVERR=${shape}`);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(s.posts, []);
+  // With setbacks, such a line is just output: the setback notice, nothing more.
+  await rt.prompt(s.entry, 'x FAILFILES PROVERR=chunk');
+  await until(() => s.posts.length === 1);
+  assert.equal(s.posts[0], `${HAND} turn ended: \`File repos/app/test/held-turn.test.ts\` failed (+1 more — see \`peek\`).${NOTHING}`);
+  // An RPC error after an error-like message line: that RPC error, no quota.
+  await assert.rejects(rt.prompt(s.entry, 'x PROVERR=chunk THENRPCFAIL'), isAnnounced(-32603));
+  await until(() => s.posts.length === 2);
+  assert.equal(s.posts[1], `${ERR('-32603: session state corrupted')}${NOTHING}`);
+  await rt.stop('ag-scout');
+});
+
+test('turn error: an image-only answer is output, not an empty turn', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  await rt.prompt(s.entry, 'QUIET IMAGE');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.deepEqual(s.posts, []);
+  assert.match(rt.peek('ag-scout', 5)!.lines.join('\n'), /\[image block\]/);
+  await rt.stop('ag-scout');
+});
+
+test('turn error: `peek` shows the provider\'s text as agy sent it — every shape, a line still streaming included', async () => {
+  for (const shape of ['chunk', 'split', 'stop', 'stopraw', 'update']) {
+    const s = setup();
+    const a = actionsFixture(s);
+    assert.match(await a.run('spawn gemini-4-neon-high name=Scout'), /^Spawned/);
+    await a.runtime.idle('ag-scout');
+    const e = a.registry.all()[0];
+    await a.runtime.prompt(e, `x PROVERR=${shape}`);
+    await new Promise((r) => setTimeout(r, 150));
+    const shown = await a.run('peek scout 100');
+    assert.ok(shown.includes('someone@example.com'), shape);
+    await a.runtime.shutdown();
+  }
+});
+
+test('turn error public route: Zulip → wake queue → runtime; one notice per errored turn, none for prose or a plain wake', async () => {
+  const s = setup();
+  const rt = s.runtime({ postGraceMs: 50 });
+  const texts = new Map<number, string>([[1, 'fix FAILFILES RPC429'], [2, 'x LOCALFILE'], [3, 'QUIET PROSE'], [4, 'plain']]);
+  const wake = new CodexWake(s.registry, s.notifier, async (_e, id) => ({
+    id, type: 'stream', stream_id: 7, subject: 't', sender_id: 1, sender_full_name: 'Tester', content: texts.get(id), flags: ['mentioned'],
+  } as ZulipMessage), (e, msg) => rt.prompt(e, msg), async () => {}, Date.now, 'agy', AGY_FAILURE);
+  const c = controlFixture(s, rt, wake);
+  await c.ctrl.start();
+  try {
+    await start(s, rt);
+    s.registry.update(s.entry, { sessionId: 'sess-1' });
+    await rt.idle('ag-scout');
+    for (const text of texts.values()) await c.inject(1, text);
+    await wake.drain();
+    await rt.idle('ag-scout');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(s.posts, [
+      `${ERR('429: Too Many Requests')} Quota or rate limit reached.${EARLIER}${NOTHING_QUOTA}`,
+      `${ERR('ENOENT: session directory not found (-32603: Could not save session)')}${NOTHING}`,
+    ]);
+  } finally { c.stop(); }
+  await rt.stop('ag-scout');
+});
+
+test('turn error line: code and message, data.error (or data) first; quota and reset from structured fields only', () => {
+  assert.deepEqual(turnError(AGY_429), { line: AGY_429, quota: false });
+  assert.deepEqual(turnError({ code: 429, message: 'Too Many Requests' }), { line: '429: Too Many Requests', quota: true });
+  assert.deepEqual(turnError({ code: -32603, message: 'x', data: { error: { code: 503, status: 'UNAVAILABLE', message: 'HTTP 429 quota' } } }), { line: '503 UNAVAILABLE: HTTP 429 quota (-32603: x)', quota: false });
+  assert.deepEqual(turnError({ code: -32603, message: 'x', data: { error: { status: 'RESOURCE_EXHAUSTED', message: 'm', details: [{ retryDelay: '16045s' }] } } }), { line: 'RESOURCE_EXHAUSTED: m (-32603: x)', quota: true, reset: '4h27m' });
+  assert.deepEqual(turnError({ httpStatus: 429, message: 'slow', retryAfter: 90 }), { line: '429: slow', quota: true, reset: '1m' });
+  // Text is never a status: not in the message, not a nested JSON string, not an upper-case word.
+  assert.equal(turnError('{"error":{"code":429}}').quota, false);
+  assert.equal(turnError({ code: -32603, message: 'HTTP 429 RESOURCE_EXHAUSTED', data: { code: 'ENOENT', message: 'quota' } }).quota, false);
+  assert.equal(turnError({ code: 'RATE_LIMITED', message: 'x' }).quota, false);
+  // One line, at most 300 characters.
+  assert.equal(turnError({ code: 503, message: `a\nb ${'x'.repeat(400)}` }).line, '503: a');
+  assert.equal(turnError('y'.repeat(400)).line.length, 300);
+  assert.equal(oneLine('\n  first   line\nsecond'), 'first line');
 });
 
 // The real event path: Zulip events through ZulipControl into the agy wake

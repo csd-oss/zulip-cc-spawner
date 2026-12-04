@@ -21,7 +21,26 @@
 // STUBBORN (from then on ignores SIGTERM and stdin EOF: only SIGKILL ends
 // it), ORPHAN (never answers, ignores cancel; as it is being terminated it
 // still reports a pending tool call, its failure and a permission request),
-// BIGONCANCEL (answers a cancel with an over-long line).
+// BIGONCANCEL (answers a cancel with an over-long line), FAILFILES (two
+// failed file tool calls, then a completed one: setbacks agy recovered
+// from), QUIET (no preamble: no message, tool call or usage this turn),
+// PROVERR=<shape>[:<kind>] (the model call fails; <kind> 429 (default,
+// with a reset hint), 429NORESET, 503, quota503 (a quota error with HTTP
+// 503), oddcode (a gRPC slot holding a project name), tmr (`rpc` only: a
+// bare "429 Too Many Requests" message) or google (`rpc` only: a Google API
+// error object with code 429 and status RESOURCE_EXHAUSTED); <shape> how the
+// client is told: `chunk` an agent message, `split` the same line split
+// across three chunks with no final newline, `rpc` a JSON-RPC error on
+// session/prompt, `stop` a stopReason "error" result, `stopraw` the error
+// text as the stopReason, `update` an "error" session/update, `none` not at
+// all), QUOTEERR (an agent message quoting such an error line, then more
+// text: the model talking, not a failure), PAUSE<ms> (waits before
+// PROVERR), PROSE (the turn's whole answer is prose that mentions
+// RESOURCE_EXHAUSTED; PROSECANCEL the same, ended `cancelled`), IMAGE (an
+// image-only agent message), THENRPCFAIL (after PROVERR's message, an
+// unrelated JSON-RPC error on session/prompt), BADPARAMS (a -32602 Invalid
+// params error whose data echoes input mentioning quota/HTTP 429),
+// ERRUPDATE (an error session/update first), WORDYFAIL (a -32603 error that mentions a quota but has no status code).
 // Every `spawn` entry lists the pids of earlier acp children (and their
 // BACKGROUND processes) still alive at that moment.
 import { spawn } from 'node:child_process';
@@ -77,6 +96,15 @@ let bigOnCancel = false;
 /** What an ORPHAN prompt still sends while its process is being terminated. */
 let lastWords;
 
+/** A model-call failure as agy logs it; the account details must never reach Zulip. */
+function providerError(kind) {
+  if (kind === 'quota503') return 'agent executor error: transport error (Unavailable, HTTP 503): quota exceeded for project secret-project-42';
+  if (kind === 'oddcode') return 'agent executor error: transport error (ConfidentialProjectName, HTTP 503): upstream for secret-project-42';
+  if (kind === '503') return 'agent executor error: transport error (Unavailable, HTTP 503): upstream connect error for project secret-project-42';
+  const reset = kind === '429NORESET' ? '' : ' Resets in 4h27m21s.';
+  return `agent executor error: transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED: Individual quota reached for user someone@example.com on model gemini-4-neon-high.${reset}`;
+}
+
 function ask(method, params) {
   const id = `req-${nextReq++}`;
   send({ id, method, params });
@@ -120,10 +148,12 @@ async function handle(msg) {
       saveSessions(s);
       log({ ev: 'prompt-start', text });
       cancelled = false;
-      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `echo: ${text.split('\n')[0]} (turn ${s[sid].length})\n` } });
-      update(sid, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read file', kind: 'read', status: 'pending' });
-      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
-      update(sid, { sessionUpdate: 'usage_update', used: 10 * s[sid].length, size: 1000 });
+      if (!text.includes('QUIET')) {
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `echo: ${text.split('\n')[0]} (turn ${s[sid].length})\n` } });
+        update(sid, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read file', kind: 'read', status: 'pending' });
+        update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
+        update(sid, { sessionUpdate: 'usage_update', used: 10 * s[sid].length, size: 1000 });
+      }
       if (text.includes('STUBBORN')) stubborn = true;
       if (text.includes('BIGONCANCEL')) bigOnCancel = true;
       if (text.includes('BACKGROUND')) {
@@ -151,6 +181,73 @@ async function handle(msg) {
       if (text.includes('FAILTOOL')) {
         update(sid, { sessionUpdate: 'tool_call', toolCallId: 't3', title: 'Run shell: make `all`', kind: 'execute', status: 'in_progress' });
         update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 't3', status: 'failed' });
+      }
+      if (text.includes('FAILFILES')) {
+        for (const [i, status] of [[5, 'failed'], [6, 'failed'], [7, 'completed']]) {
+          update(sid, { sessionUpdate: 'tool_call', toolCallId: `t${i}`, title: 'File repos/app/test/held-turn.test.ts', kind: 'edit', status: 'in_progress' });
+          update(sid, { sessionUpdate: 'tool_call_update', toolCallId: `t${i}`, status });
+        }
+      }
+      if (text.includes('QUOTEERR')) {
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `The log said: ${providerError('429')}\n` } });
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'That was yesterday; all fine now.\n' } });
+      }
+      if (text.includes('PROSE')) {
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All tests pass. The fixture now covers RESOURCE_EXHAUSTED.' } });
+        return reply({ stopReason: text.includes('PROSECANCEL') ? 'cancelled' : 'end_turn' });
+      }
+      if (text.includes('IMAGE')) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'image', data: 'AA==', mimeType: 'image/png' } });
+      // BADPARAMS: a JSON-RPC validation error echoing the caller's input.
+      if (text.includes('ERRUPDATE')) update(sid, { sessionUpdate: 'error', error: { message: providerError('429') } });
+      if (text.includes('BADPARAMS')) return send({ id, error: { code: -32602, message: 'Invalid params', data: { expected: 'string', actual: 'please document quota settings, HTTP 429 and RESOURCE_EXHAUSTED' } } });
+      // WORDYFAIL: an internal error whose words mention a quota, with no status code.
+      if (text.includes('WORDYFAIL')) return send({ id, error: { code: -32603, message: 'Internal error', data: { details: 'could not save quota settings file' } } });
+      // R3's witnesses. ECHO429: the error echoes input saying "HTTP 429", its data.error is a 503.
+      if (text.includes('ECHO429')) return send({ id, error: { code: -32603, message: `Request for "${text.split('\n')[0]}" failed`, data: { error: { code: 503, status: 'UNAVAILABLE', message: 'upstream unavailable' } } } });
+      // LOCALFILE: agy's own failure, with a filesystem code.
+      if (text.includes('LOCALFILE')) return send({ id, error: { code: -32603, message: 'Could not save session', data: { code: 'ENOENT', message: 'session directory not found' } } });
+      // RPC429: the JSON-RPC error's own code is 429.
+      if (text.includes('RPC429')) return fail(429, 'Too Many Requests');
+      // R4's witnesses. UPD429: an error update with a structured 429 and
+      // retryAfter, then (THOUGHT) a thought, or (THOUGHTEMPTY) an empty
+      // thought chunk; the turn ends `error` (BOTH) or `end_turn`.
+      if (text.includes('UPD429')) {
+        update(sid, { sessionUpdate: 'error', error: { code: 429, message: 'capacity reached', retryAfter: 75 } });
+        if (text.includes('THOUGHTEMPTY')) update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '  ' } });
+        else if (text.includes('THOUGHT')) update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Retry succeeded, no further action necessary.' } });
+        return reply({ stopReason: text.includes('BOTH') ? 'error' : 'end_turn' });
+      }
+      // EXTSTATUS: structured status/retry fields on the JSON-RPC error object itself.
+      if (text.includes('EXTSTATUS')) return send({ id, error: { code: -32603, status: 'RESOURCE_EXHAUSTED', message: 'request refused', retryAfter: 75 } });
+      // STRSTATUS: data.error's httpStatus is the string "429".
+      if (text.includes('STRSTATUS')) return send({ id, error: { code: -32603, message: 'request refused', data: { error: { httpStatus: '429', message: 'capacity reached' } } } });
+      const pause = text.match(/PAUSE(\d+)/);
+      if (pause) { log({ ev: 'pause' }); await sleep(Number(pause[1])); }
+      const perr = text.match(/PROVERR=(\w+)(?::(\w+))?/);
+      if (perr) {
+        const [, shape, kind = '429'] = perr;
+        const message = providerError(kind);
+        log({ ev: 'provider-error', shape, kind });
+        if (shape === 'chunk') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n${message}\n` } });
+        if (shape === 'split') {
+          const cuts = [message.indexOf('transport') + 5, message.indexOf('someone') + 4];
+          for (const part of ['\n' + message.slice(0, cuts[0]), message.slice(cuts[0], cuts[1]), message.slice(cuts[1])]) {
+            update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
+          }
+        }
+        if (shape === 'stopraw') return reply({ stopReason: message });
+        // THENRPCFAIL: after that, session/prompt fails for an unrelated reason.
+        if (text.includes('THENRPCFAIL')) return fail(-32603, 'session state corrupted');
+        if (shape === 'update') update(sid, { sessionUpdate: 'error', error: { message } });
+        if (shape === 'rpc' && kind === 'tmr') return fail(-32603, '429 Too Many Requests for account private@example.test');
+        // google: a Google API error object, with a structured RetryInfo; googletext: its reset only in the text.
+        if (shape === 'rpc' && (kind === 'google' || kind === 'googletext')) {
+          const details = kind === 'google' ? [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '7500s' }] : undefined;
+          return send({ id, error: { code: -32603, message: 'model call failed', data: { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for quota metric requests. Resets in 2h5m.', details } } } });
+        }
+        if (shape === 'rpc') return send({ id, error: { code: -32603, message: 'agent executor error', data: { details: message } } });
+        if (shape === 'stop') return reply({ stopReason: 'error', _meta: { error: message } });
+        return reply({ stopReason: 'end_turn' });
       }
       const wait = text.match(/WAIT(\d+)/);
       if (wait) await sleep(Number(wait[1]));
