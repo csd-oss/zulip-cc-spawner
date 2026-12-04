@@ -78,3 +78,12 @@ export class ZulipNotifier implements Notifier {
     }
   }
 }
+
+/** Errors whose user-facing notice has already been posted (e.g. an agy turn
+ *  that ended on an error and still rejects): the caller posts no second one. */
+const announcedErrors = new WeakSet<object>();
+export function markAnnounced<T extends object>(err: T): T {
+  announcedErrors.add(err);
+  return err;
+}
+export const announced = (err: unknown): boolean => typeof err === 'object' && err !== null && announcedErrors.has(err);
