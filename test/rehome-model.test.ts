@@ -370,6 +370,21 @@ test('no running hand, pending question, and live Claude effort have clear refus
   assert.deepEqual(f.texts, []);
 });
 
+test('effort-only model checks the effort against the hand engine before any key is typed', async () => {
+  const f = live();
+  for (const bad of ['persistent', 'minimal', 'ultra']) {
+    assert.match((await f.run(`model scout effort=${bad}`)).content, new RegExp(`effort \`${bad}\` not supported`), bad);
+  }
+  assert.deepEqual(f.keys, []); assert.deepEqual(f.texts, []);
+  // A Claude effort still reaches the existing live-effort refusal.
+  assert.match((await f.run('model scout effort=high')).content, /stop and spawn/);
+  assert.equal(f.e.effort, 'high');
+  // Codex: a Claude-only effort is refused before the /model menu opens.
+  const c = live('codex');
+  assert.match((await c.run('model scout effort=ultracode')).content, /effort `ultracode` is not available on `gpt-6-sol` — Codex efforts:/);
+  assert.deepEqual(c.keys, []); assert.deepEqual(c.texts, []);
+});
+
 test('Claude numeric menu fallback closes the list and reopens a verified model confirmation', async () => {
   const f = live();
   f.state.panes = ['? for shortcuts', 'Select model\n❯ 1. Sonnet 5.5\n  2. Opus 5.5']; // synthetic list

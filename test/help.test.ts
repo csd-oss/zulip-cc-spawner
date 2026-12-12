@@ -119,13 +119,13 @@ test('help engines is generated from the routing tables: no routed name or effor
   // by the renderer's own selection: each one must be in the Codex section.
   const codexSection = text.slice(text.indexOf('**Codex**'), text.indexOf('**agy**'));
   const named = MODEL_CAPABILITIES.filter((r) => r.engine === 'codex' && r.matches(r.label) && !r.matches('gpt-not-a-model'));
-  assert.equal(named.length, 11);
+  assert.equal(named.length, 12);
   for (const { label } of named) {
     assert.ok(codexSection.includes(`\`${label}\``), `Codex section is missing ${label}`);
     assert.equal(modelCapability(label).engine, 'codex', label);
     assert.equal(inferEngine(label), 'codex', label);
   }
-  assert.deepEqual(listedCodexModels().slice(0, 2), ['gpt-6.2-astra', 'gpt-6.2-sol'], 'newest first');
+  assert.deepEqual(listedCodexModels().slice(0, 2), ['gpt-6.3-astra', 'gpt-6.2-astra'], 'newest first');
   for (const name of agyShortNames()) {
     assert.ok(text.includes(`\`${name}\``), name);
     assert.equal(modelCapability(resolveModel(name)).engine, 'agy', name);
@@ -160,12 +160,12 @@ test('help pages read well on a phone: short code spans, no internals', () => {
 // ships (see MODEL_CAPABILITIES). Runs only where that codex is installed.
 const bundledCatalog = (() => {
   try {
-    if (!/\b0\.172\.0\b/.test(execFileSync('codex', ['--version'], { encoding: 'utf8' }))) return undefined;
+    if (!/\b0\.177\.3\b/.test(execFileSync('codex', ['--version'], { encoding: 'utf8' }))) return undefined;
     return JSON.parse(execFileSync('codex', ['debug', 'models', '--bundled'], { encoding: 'utf8', maxBuffer: 64 << 20 })) as
       { models: { slug: string; visibility: string; supported_reasoning_levels: { effort: string }[] }[] };
   } catch { return undefined; }
 })();
-test('Codex rows match the list-visible slugs codex 0.172.0 ships', { skip: !bundledCatalog && 'codex-cli 0.172.0 not installed' }, () => {
+test('Codex rows match the list-visible slugs codex 0.177.3 ships', { skip: !bundledCatalog && 'codex-cli 0.177.3 not installed' }, () => {
   const listed = bundledCatalog!.models.filter((m) => m.visibility === 'list');
   assert.deepEqual(new Set(listedCodexModels()), new Set(listed.map((m) => m.slug)));
   for (const m of listed) assert.equal(modelCapability(m.slug).upstreamMax, m.supported_reasoning_levels.at(-1)!.effort, m.slug);

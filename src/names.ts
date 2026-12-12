@@ -10,7 +10,7 @@ export function effortAbbreviation(effort?: string): string {
   if (!effort || effort === 'default') return 'd';
   const abbreviations: Record<string, string> = {
     minimal: 'min', low: 'low', medium: 'med', high: 'h', xhigh: 'xh',
-    max: 'max', ultra: 'u', ultracode: 'u',
+    max: 'max', ultra: 'u', ultracode: 'u', persistent: 'p',
   };
   const abbreviation = abbreviations[effort];
   if (!abbreviation) throw new Error('bad hand effort');

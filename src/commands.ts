@@ -67,7 +67,7 @@ interface ModelCapability {
   /** Advisory only: Codex compatibility is decided by the CLI. */
   upstreamMax?: string;
 }
-export const CODEX_EFFORTS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const CODEX_EFFORTS: readonly string[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 /** Effort suffixes agy puts on its model ids (`gemini-4-neon-high`); which
  *  ones a family really offers is read from the session's availableModels. */
 export const AGY_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh'];
@@ -127,7 +127,7 @@ const startsWithPrefix = (model: string, prefix: string) => model.toLowerCase().
 /** Ordered, first match per engine. Preserve the existing Claude pattern rules. */
 export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
   // The rule: one row for exactly each `visibility: "list"` slug in the
-  // catalog codex-cli 0.172.0 ships (`codex debug models --bundled`), newest
+  // catalog codex-cli 0.177.3 ships (`codex debug models --bundled`), newest
   // first, with the highest effort it lists (every one starts at `low`).
   // `hide` slugs (codex-auto-review, gpt-daybreak-*) are left out, and so are
   // slugs that are not in the catalog at all (gpt-5.4-mini). Legacy is not
@@ -135,6 +135,7 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
   // (`codex debug models`) can differ; this table follows the shipped one.
   // Advisory only — see below.
   ...([
+    ['gpt-6.3-astra', 'persistent'],
     ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'ultra'],
     ['gpt-6.1-sol', 'ultra'], ['gpt-6.1-terra', 'ultra'],
     ['gpt-6-astra', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max'],

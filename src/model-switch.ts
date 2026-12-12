@@ -170,7 +170,7 @@ export class LiveModelSwitcher {
       const heading = pane.match(/Select Reasoning Level for ([^\n]+)/g)?.at(-1)?.replace('Select Reasoning Level for ', '').trim();
       if (!heading || !sameModel(heading, model, engine)) throw new Error('Codex reasoning screen names a different model');
       let keys = reasoningKeys(menu, effort);
-      if (!keys && ['max', 'ultra'].includes(effort ?? '')) {
+      if (!keys && ['max', 'ultra', 'persistent'].includes(effort ?? '')) {
         const more = menu.options.find(o => /^More reasoning/i.test(o.label));
         const cursor = menu.options.findIndex(o => o.cursor);
         const target = menu.options.indexOf(more!);

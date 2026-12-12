@@ -634,6 +634,12 @@ export class SpawnerActions {
   private async modelEntry(inv: Invocation, entry: BotEntry, cmd: { model?: string; effort?: string }): Promise<string> {
     if (!this.canControl(inv, entry)) return this.ownerRefusal(entry);
     const engine = entry.engine ?? inferEngine(entry.model);
+    // Effort-only: the parser accepts any engine's effort, so check it against
+    // this hand's engine before anything is typed or sent over ACP.
+    if (cmd.effort !== undefined && !cmd.model) {
+      const error = effortError(cmd.effort, entry.model, engine);
+      if (error) return error;
+    }
     if (engine === 'agy') return this.agyModel(entry, cmd);
     if (cmd.model && inferEngine(cmd.model) === 'agy') return 'Cannot change engine: agy, Claude and Codex sessions are incompatible; spawn a new hand instead.';
     if (cmd.model && inferEngine(cmd.model) !== engine) return 'Cannot change engine: Claude and Codex sessions are incompatible; spawn a new hand instead.';

@@ -1048,6 +1048,28 @@ test('default effort: agy listing no models sends the id as asked and says so; n
     /^Error: agy reports no default effort for `gemini-4-carbon` \(its default model is `gemini-4-neon-xhigh`\), so no model was selected — pick one with effort=: low, medium$/);
 });
 
+test('effort-only model on an agy hand checks the effort against agy before set_model, with or without a model list', async () => {
+  for (const listed of [false, true]) {
+    const s = setup();
+    if (!listed) {
+      writeFileSync(join(s.agyHome, 'models.json'), '[]');
+      writeFileSync(join(s.agyHome, 'accept-any-model'), '');
+    }
+    const a = actionsFixture(s);
+    assert.match(await a.run('spawn hydrogen-4 name=H'), /^Spawned /);
+    await a.runtime.idle('ag-h');
+    const e = a.registry.findAlive('h')!;
+    const before = [e.model, e.effort, e.personaName];
+    const sent = s.sent('session/set_model').length;
+    for (const bad of ['persistent', 'ultra', 'max', 'minimal', 'ultracode']) {
+      assert.match(await a.run(`model h effort=${bad}`), new RegExp(`effort \`${bad}\` is not an agy effort`), `listed=${listed} ${bad}`);
+    }
+    assert.equal(s.sent('session/set_model').length, sent, 'nothing forwarded over ACP');
+    assert.deepEqual([e.model, e.effort, e.personaName], before);
+    await a.runtime.shutdown();
+  }
+});
+
 test('peek: usage lines are whole key/value pairs, cut only between pairs, never mid-JSON', async () => {
   assert.equal(usageSummary({ inputTokens: 1, outputTokens: 2 }), 'inputTokens 1, outputTokens 2');
   assert.equal(usageSummary({ a: { b: 1, c: [2, 3] }, d: 'x`y\nz' }), 'a.b 1, a.c.0 2, a.c.1 3, d x y z');
