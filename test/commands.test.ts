@@ -141,11 +141,11 @@ test('modelSlug keeps names short and stable', () => {
 test('models and help models parse with fixed arity; help documents Codex', () => {
   for (const text of ['models', 'help models', 'HELP MODELS']) assert.deepEqual(parseCommand(text), { kind: 'models' });
   for (const text of ['models extra', 'help models extra']) assert.equal(parseCommand(text).kind, 'help');
-  for (const text of ['`gpt-`', '`engine=codex`', '`engine=claude`', 'minimal', 'xhigh', 'max', 'ultra', '`models`']) assert.ok(enginesHelp().includes(text), text);
+  for (const text of ['`gpt-`', '`engine=codex`', '`engine=claude`', 'minimal', 'xhigh', 'max', 'ultra', 'persistent', '`gpt-6.3-astra`', '`models`']) assert.ok(enginesHelp().includes(text), text);
 });
 
 const capabilityCases: [string, string[]][] = [
-  ...['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-unknown', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini'].map((m): [string, string[]] => [m, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']]),
+  ...['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-unknown', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini'].map((m): [string, string[]] => [m, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']]),
   ...['claude-3-opus', 'claude-haiku-4-5', 'claude-sonnet-4-5'].map((m): [string, string[]] => [m, []]),
   ['claude-opus-4-5', ['low', 'medium', 'high']],
   ['claude-opus-4-6', ['low', 'medium', 'high', 'max']],
@@ -158,13 +158,29 @@ for (const [model, allowed] of capabilityCases) {
     const row = modelCapability(model);
     assert.deepEqual(row.efforts, allowed);
     assert.ok(modelsListing().includes(`${row.label} — ${row.engine}: ${[...allowed, 'default'].join(', ')}`));
-    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode', 'bogus', 'default']) {
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent', 'ultracode', 'bogus', 'default']) {
       const valid = allowed.includes(effort) || effort === 'default';
       assert.equal(effortError(effort, model) === undefined, valid, effort);
       assert.equal(parseCommand(`spawn ${model} effort=${effort}`).kind, valid ? 'spawn' : 'help');
     }
   });
 }
+
+test('gpt-6.3-astra spawns on Codex with effort=persistent; Claude and agy refuse persistent', () => {
+  const cmd = parseCommand('spawn gpt-6.3-astra effort=persistent name=astra');
+  assert.equal(cmd.kind, 'spawn');
+  if (cmd.kind === 'spawn') {
+    assert.equal(cmd.model, 'gpt-6.3-astra');
+    assert.equal(cmd.effort, 'persistent');
+  }
+  assert.equal(modelCapability('gpt-6.3-astra').engine, 'codex');
+  assert.equal(modelCapability('gpt-6.3-astra').upstreamMax, 'persistent');
+  assert.ok(modelsListing().includes('* gpt-6.3-astra — codex: minimal, low, medium, high, xhigh, max, ultra, persistent, default'));
+  assert.equal(parseCommand('model scout gpt-6.3-astra effort=persistent').kind, 'model');
+  assert.ok(effortError('persistent', 'claude-opus-5-5'));
+  assert.equal(parseCommand('spawn opus-5-5 effort=persistent').kind, 'help');
+  assert.equal(parseCommand('spawn neon-4 effort=persistent').kind, 'help');
+});
 
 test('listing resolves every alias and explains defaults; overrides select the engine', () => {
   for (const [alias, id] of Object.entries(MODEL_ALIASES)) {
@@ -182,9 +198,9 @@ test('listing resolves every alias and explains defaults; overrides select the e
   assert.ok(effortError('ultracode', 'gpt-6-astra', 'codex'));
 });
 
-for (const model of ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini', 'gpt-6.1-sol', 'gpt-new', 'provider/custom']) {
+for (const model of ['gpt-6.3-astra', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini', 'gpt-6.1-sol', 'gpt-new', 'provider/custom']) {
   test(`Codex model preserves every effort: ${model}`, () => {
-    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) {
       const cmd = parseCommand(`spawn ${model} effort=${effort} engine=codex`);
       assert.equal(cmd.kind, 'spawn');
       if (cmd.kind === 'spawn') {
@@ -198,7 +214,7 @@ for (const model of ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-lun
 
 test('Codex upstream ceilings are advisory, never validation limits', () => {
   for (const [model, ceiling] of [
-    ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'ultra'], ['gpt-6.1-sol', 'ultra'], ['gpt-6.1-terra', 'ultra'],
+    ['gpt-6.3-astra', 'persistent'], ['gpt-6.2-astra', 'ultra'], ['gpt-6.2-sol', 'ultra'], ['gpt-6.1-sol', 'ultra'], ['gpt-6.1-terra', 'ultra'],
     ['gpt-6-astra', 'ultra'], ['gpt-6-sol', 'ultra'], ['gpt-6-luna', 'max'],
     ['gpt-5.6-sol', 'ultra'], ['gpt-5.6-terra', 'ultra'], ['gpt-5.6-luna', 'max'],
     ['gpt-5.5', 'xhigh'],
@@ -309,7 +325,7 @@ test('Claude-routed ids pass as given unless they name an agy or Codex model; en
   assert.match(reply('spawn claude-gpt-6.2-sol'), /^`claude-gpt-6\.2-sol` names a Codex model, not a Claude one — did you mean `gpt-6\.2-sol` \(Codex\)\? To use it on Claude anyway, add `engine=claude`\./);
   assert.match(reply('spawn claude-6.1-terra'), /did you mean `gpt-6\.1-terra` \(Codex\)\?/);
   assert.match(reply('spawn luna-6'), /did you mean `gpt-6-luna` \(Codex\)\?/);
-  assert.match(reply('spawn claude-astra'), /did you mean `gpt-6\.2-astra` \(Codex\)\?/);
+  assert.match(reply('spawn claude-astra'), /did you mean `gpt-6\.3-astra` \(Codex\)\?/);
   assert.match(reply('spawn openai.gpt5'), /names a Codex model.*did you mean `gpt-5\.6-sol` \(Codex\)\?/);
   assert.match(reply('spawn claude-gpt-5.5'), /did you mean `gpt-5\.5` \(Codex\)\?/);
   assert.match(reply('spawn o3'), /^`o3` names an OpenAI model, not a Claude one — Codex models are `gpt-…` \(see `models`\), or add `engine=codex`\. To use it on Claude anyway, add `engine=claude`\./);

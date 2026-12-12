@@ -280,7 +280,7 @@ test('first trust failure stays fail-closed after JSON repair; manual empty-dir 
 for (const [effort, abbreviation] of [
   [undefined, 'd'], ['default', 'd'], ['minimal', 'min'], ['low', 'low'],
   ['medium', 'med'], ['high', 'h'], ['xhigh', 'xh'], ['max', 'max'],
-  ['ultra', 'u'], ['ultracode', 'u'],
+  ['ultra', 'u'], ['ultracode', 'u'], ['persistent', 'p'],
 ] as const) test(`display effort ${effort ?? 'implicit default'} is /${abbreviation}, never identity`, () => {
   const n = handName('opus-5-5', 'Scout', 'cc', effort);
   assert.equal(n.personaName, `[cc-opus-5-5/${abbreviation}] Scout`);
