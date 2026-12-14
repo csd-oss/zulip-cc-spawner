@@ -1008,8 +1008,9 @@ rename failure is a warning, not a model rollback.
   menu default, and presses **s** to apply **for this session only**. Explicit
   efforts must be on screen (max/ultra can use “More reasoning…”); config.toml
   is not edited. The confirmed reasoning level is recorded for future launches.
-- With no model, or when it is absent from the visible menu, options are posted
-  to the hand's **home topic**. A ↓ is reported as more off-screen entries, not
+- With no model, the hand's current model is kept and only the effort changes.
+  When the requested (or current) model is absent from the visible menu, options
+  are posted to the hand's **home topic**. A ↓ is reported as more off-screen entries, not
   treated as a complete inventory. The menu is closed immediately; reply via
   `answer <hand> <number>` or a bare spawner-mentioned number in that home topic.
   Model-menu answers follow `creatorOnlyControls`, just like `model`; any authorized
@@ -1022,6 +1023,12 @@ rename failure is a warning, not a model rollback.
   registry model/name update**. If a confirmation was sent but success could not
   be observed, inspect `peek`: the terminal may have applied it despite the
   missing acknowledgement. Do not assume an unconfirmed terminal was rolled back.
+- On a slow or busy machine Codex can still be drawing the `/model` suggestion
+  when the spawner presses Enter, and the menu does not open. The spawner then
+  reports a timeout and keeps the old model; `/model` may be left in the hand's
+  input. Check with `peek`, clear it in the hand (or ask the hand's owner), and
+  repeat the command. The spawner does not retry on its own: a second Enter could
+  select a menu row.
 
 Existing `bracket-v1` and `Claude-Code-*` identities keep their old email, tmux,
 handDir and workDir. Exact historical names still resolve; changed models use a

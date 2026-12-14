@@ -93,7 +93,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     usage: 'model <name> [<model>] [effort=<level>]',
     details: [
       'Claude: the model switches live (an id naming an agy or Codex model needs `engine=claude`). Effort does not: `stop`, then `spawn <model> name=<name> effort=<level>`.',
-      'Codex: model and effort switch live. `effort=` alone posts the model menu: `answer` with a number.',
+      'Codex: model and effort switch live. `effort=` alone keeps the current model; if Codex does not show it, the model menu is posted: `answer` with a number. On a busy machine Codex can miss the menu key: if the switch times out, `peek` the hand, clear any leftover `/model` from its input, and repeat.',
       'agy: model and effort switch live. `effort=` alone keeps the model family.',
       'With neither: shows the models it can switch to.',
       'Only within one engine: to go from Claude to Codex or agy, spawn a new hand.',
