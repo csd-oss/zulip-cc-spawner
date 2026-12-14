@@ -245,10 +245,14 @@ test('live rename failure is warning, not a model rollback', async () => {
 
 for (const request of ['model scout effort=medium', 'model scout gpt-absent effort=medium']) test(`${request}: home-topic snapshot, auth numeric answer, reopen/verify/apply`, async () => {
   const f = live('codex'); f.state.panes = ['Ask Codex to do anything', CODEX_MODELS];
+  // Effort-only falls back to the menu only when the current model is off screen.
+  const effortOnly = !request.includes('gpt-absent');
+  if (effortOnly) f.registry.update(f.e, { model: 'gpt-5.6-nova' });
   assert.match((await f.run(request, elsewhere)).content, /menu posted/);
   assert.equal(f.posts[0].streamName, 'cc-hands'); assert.equal(f.posts[0].topic, 'old');
+  assert.match(f.posts[0].content, effortOnly ? /Current model `gpt-5\.6-nova` not on Codex's screen, so the effort was not switched/ : /Requested model not on screen/);
   assert.match(f.posts[0].content, /6\. GPT-6.1 Terra/); assert.match(f.posts[0].content, /More entries/);
-  assert.equal(f.e.model, 'gpt-6-sol'); assert.equal(f.renames.length, 0);
+  assert.equal(f.e.model, effortOnly ? 'gpt-5.6-nova' : 'gpt-6-sol'); assert.equal(f.renames.length, 0);
   assert.deepEqual(f.keys.slice(-2), [['Escape'], ['Escape']]);
   assert.match((await f.run('answer scout 6', home, 2)).content, /Only this hand's creator/);
   assert.match((await f.run('answer scout 999')).content, /posted model numbers/);
@@ -529,6 +533,20 @@ test('Codex live effort-only change renames without changing model or identity',
   for (const field of ['botUserId', 'botEmail', 'tmuxSession', 'workDir', 'handDir', 'sessionId'] as const) assert.equal(f.e[field], before[field], field);
 });
 
+test('Codex effort-only keeps the current model and switches without a menu', async () => {
+  const f = live('codex');
+  f.registry.update(f.e, { model: 'gpt-6.1-terra', personaName: '[cx-gpt-6-1-terr] Scout' });
+  const before = { ...f.e };
+  assert.match((await f.run('model scout effort=medium')).content, /to `gpt-6.1-terra, effort medium` without stopping/);
+  assert.deepEqual(f.posts, []); assert.equal(f.e.pendingModelMenu, undefined);
+  assert.deepEqual(f.texts, ['/model']);
+  assert.ok(f.keys.some(k => k.length === 1 && k[0] === '6'), 'selects the current model by its on-screen number');
+  assert.ok(!f.keys.some(k => k.includes('Escape')), 'nothing to dismiss after a confirmed switch');
+  assert.equal(f.e.model, 'gpt-6.1-terra'); assert.equal(f.e.effort, 'medium');
+  assert.deepEqual(f.renames, [[42, '[cx-gpt-6-1-terr/med] Scout']]);
+  for (const field of ['botUserId', 'botEmail', 'tmuxSession', 'workDir', 'handDir', 'sessionId'] as const) assert.equal(f.e[field], before[field], field);
+});
+
 for (const failRename of [false, true]) test(`effort-only revival rename failure=${failRename} preserves launch truth`, async () => {
   const f = fixture();
   const before = f.prior({ personaName: '[cc-sonnet-5-5/h] Scout' });
@@ -694,6 +712,7 @@ test('renamed busy hand cannot be respawned under either name, including another
 
 test('effort-only Codex menu flow preserves custom name', async () => {
   const f = live('codex');
+  f.registry.update(f.e, { model: 'gpt-5.6-nova' }); // off screen: menu fallback
   await f.run('rename scout Pathfinder');
   f.state.panes = ['Ask Codex to do anything', CODEX_MODELS]; f.state.capture = 0;
   assert.match((await f.run('model Pathfinder effort=medium')).content, /menu posted/);

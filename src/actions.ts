@@ -649,16 +649,20 @@ export class SpawnerActions {
       if (error) return error;
     }
     this.d.registry.update(entry, { pendingModelMenu: undefined });
+    // Codex effort-only keeps the current model: select it on Codex's own
+    // screen and go straight to the effort, as an answer does.
+    const effortOnly = engine === 'codex' && !cmd.model && cmd.effort !== undefined;
+    const model = effortOnly ? entry.model : cmd.model;
     try {
       // Its keys go to the hand's own pane, as an answer's do (or, if that
       // cannot be told, nowhere: the catch below says why).
-      const result = await (this.d.modelSwitcher ?? new LiveModelSwitcher(this.d.tmux)).run(await this.d.watcher.handPane(entry), engine, cmd.model, cmd.effort);
+      const result = await (this.d.modelSwitcher ?? new LiveModelSwitcher(this.d.tmux)).run(await this.d.watcher.handPane(entry), engine, model, cmd.effort);
       if (result.kind === 'menu') {
         const options = result.menu.options.filter(o => result.menu.kind === 'models' && !/More|default|custom/i.test(o.label));
         if (!options.length) return 'No selectable model list found; menu cancelled, old model kept.';
         this.d.registry.update(entry, { pendingModelMenu: { options, effort: cmd.effort, postedAt: new Date().toISOString() } });
         await this.d.notifier.postHome(entry, [
-          `Model menu for **${entry.personaName}** (current: \`${entry.model}\`). ${cmd.model ? 'Requested model not on screen. ' : ''}Menu closed while waiting.`,
+          `Model menu for **${entry.personaName}** (current: \`${entry.model}\`). ${cmd.model ? 'Requested model not on screen. ' : effortOnly ? `Current model \`${entry.model}\` not on Codex's screen, so the effort was not switched; pick it below. ` : ''}Menu closed while waiting.`,
           ...options.map(o => `${o.number}. ${o.label}`),
           result.menu.more ? '↓ More entries exist below the visible list; no off-screen choice was guessed.' : '',
           `${this.d.config.creatorOnlyControls && (entry.spawnedBy || this.d.config.ownerUserId != null) ? 'Creator/owner' : 'Any allowed caller'}: mention the spawner with \`answer ${this.d.registry.commandTarget(entry)} <number>\` (or a bare number here) within 5 minutes. \`esc\` cancels.`,
