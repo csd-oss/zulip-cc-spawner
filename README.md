@@ -38,7 +38,8 @@ past the first hour the absolute UTC minute follows, e.g. `10 d ago (2026-11-04
 Registry text in cells (names, models, topics, creators) is written with numeric
 character references for Markdown-significant characters, because Zulip has no
 backslash escapes: pipes, `$$`, `~~`, mentions and links show as plain text. Blank lines before
-and after each table let Zulip render it correctly. Redundant generated names
+and after each table let Zulip render it correctly. A list too long for one message
+continues in further messages, divided between rows, each with the table header. Redundant generated names
 are omitted; ambiguous short names get a copyable command target in parentheses.
 `list stopped` shows each stopped hand once, with short command name, creator
 (username or user id; unknown for old records), home topic and last activity when

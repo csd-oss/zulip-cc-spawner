@@ -19,19 +19,36 @@ export interface Notifier {
   dm(userIds: number[], content: string): Promise<void>;
 }
 
-/** Split on line boundaries under the budget; never empty. */
+const TABLE_DELIMITER = /^\|(?: *:?-+:? *\|)+$/;
+
+/**
+ * Split on line boundaries under the budget; never empty. A table is divided
+ * between its rows, and every part of it starts with the table's header:
+ * without one Zulip shows the rows as plain text.
+ */
 export function splitContent(content: string, limit = MESSAGE_BUDGET): string[] {
   if (content.length <= limit) return [content.length > 0 ? content : '(empty)'];
   const out: string[] = [];
+  const lines = content.split('\n');
   let current = '';
-  for (const line of content.split('\n')) {
+  let header = '';
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    let continued = line;
+    if (!line.startsWith('|')) header = '';
+    else if (header) continued = `${header}\n${line}`;
+    else if (TABLE_DELIMITER.test(lines[i + 1] ?? '')) {
+      // The header stays with its first row.
+      header = `${line}\n${lines[++i]}`;
+      line = continued = lines[i + 1]?.startsWith('|') ? `${header}\n${lines[++i]}` : header;
+    }
     const candidate = current.length === 0 ? line : `${current}\n${line}`;
     if (candidate.length <= limit) {
       current = candidate;
       continue;
     }
     if (current) out.push(current);
-    let rest = line;
+    let rest = continued.length <= limit ? continued : line;
     while (rest.length > limit) {
       out.push(rest.slice(0, limit));
       rest = rest.slice(limit);
