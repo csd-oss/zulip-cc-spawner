@@ -1,0 +1,50 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/tmp/scratch[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:long[39m
+
+[38;5;248m[49m●[39m Answered Claude's questions:
+[38;5;248m  ⎿  · Which day? → Wed 1, but  only if the early train runs; the timetable is [39m
+     [38;5;248mat https://example.org/timetables/2026/winter/weekdays/line-7/northbound/ev
+[39m     [38;5;248mery-stop-between-the-harbour-and-the-hill?view=full and I will check it [39m
+     [38;5;248magain on the evening before[39m
+     [38;5;248m· Which sizes? → S, "M, wide"[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mCogitated for 0s · done 12:46 PM[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m❯ [7m [0m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;211m⏵⏵ bypass permissions on[38;5;248m (shift+tab to cycle)[39m

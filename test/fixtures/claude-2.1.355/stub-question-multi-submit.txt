@@ -1,0 +1,50 @@
+
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● Done.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "probe" finished · 5s
+
+● Done.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ scenario:heredoc
+
+  Did not run 1 call
+  ⎿  $ cat <<'END'
+     scratch line 0…
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ scenario:day
+
+● Answered Claude's questions:
+  ⎿  · Which day? → Wed 1
+
+● Done.
+
+✻ Churned for 0s · done 11:46 AM
+
+❯ scenario:day
+
+● Declined to answer Claude's questions:
+  ⎿  · Which day? (Mon / Tue)
+
+❯ scenario:multi1
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Sizes
+
+  Which sizes?
+    1. [✔] S
+           S it
+    2. [ ] M
+           M it
+    3. [✔] L
+           L it
+    4. [ ] Type something else
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel

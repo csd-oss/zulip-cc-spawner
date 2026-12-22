@@ -25,7 +25,7 @@ Mention the spawner at the **start** of a message in an allowed stream (or DM it
 @**CC Spawner** peek scout [lines] [here]                    # terminal tail, DM unless here
 @**CC Spawner** answer scout 2 | 1,3 | yes | text: … | esc   # a hand blocked on a dialog
 @**CC Spawner** show scout                                   # read its screen again, post the request in full
-@**CC Spawner** press scout 1 enter                          # raw keys (not for prompts: use answer)
+@**CC Spawner** press scout 1 enter                          # raw keys (for a prompt: only where its post says so; else answer)
 @**CC Spawner** rescan
 @**CC Spawner** help [<command>|engines]                     # overview; one command; models per engine
 ```
@@ -38,7 +38,8 @@ past the first hour the absolute UTC minute follows, e.g. `10 d ago (2026-11-04
 Registry text in cells (names, models, topics, creators) is written with numeric
 character references for Markdown-significant characters, because Zulip has no
 backslash escapes: pipes, `$$`, `~~`, mentions and links show as plain text. Blank lines before
-and after each table let Zulip render it correctly. Redundant generated names
+and after each table let Zulip render it correctly. A list too long for one message
+continues in further messages, divided between rows, each with the table header. Redundant generated names
 are omitted; ambiguous short names get a copyable command target in parentheses.
 `list stopped` shows each stopped hand once, with short command name, creator
 (username or user id; unknown for old records), home topic and last activity when
@@ -876,7 +877,10 @@ request. Two rules decide it:
     for them — see below. (In our runs of 2.1.306 / 2.1.323 under bypass, the
     prompts that carried a countdown were the hand's own Bash safety checks; a
     subagent's prompt had none, and writes to settings or hook files were not
-    asked about at all);
+    asked about at all.) One of its own Bash requests can be such a prompt, too:
+    where the model's message ends some tens of milliseconds after the call in
+    it, Claude Code writes the call to the transcript only once its prompt is
+    settled (seen on 2.1.306, 2.1.323, 2.1.331 and 2.1.355);
   - *a prompt in its text field (after Tab at the terminal) or in the
     screen-reader layout that no pending call identifies.* Those take an answer
     in two keys, and each key needs the request identified afresh;
@@ -888,10 +892,11 @@ request. Two rules decide it:
     terminal is too short.
   Such a prompt is posted **once**, as far as the screen shows it, with the
   reason, and is not repeated while it reads the same but for its countdown's
-  clock. `show <hand>` reads it again. The post is a notification; no answer —
-  `esc` included — is passed on to it. It can be answered at the hand's
-  terminal; under a countdown Claude Code refuses it by itself; otherwise the
-  hand can be stopped.
+  clock. `show <hand>` reads it again. The post is a notification; no `answer` —
+  `esc` included — is passed on to it. It says what is left to do: answer it at
+  the hand's terminal, or look with `peek <hand>` and send the key yourself with
+  `press <hand> <key>`; under a countdown it adds when Claude Code refuses the
+  request by itself.
 - **A countdown never proves it is the same request.** In an unattended session
   Claude Code refuses a request by itself after about two minutes ("will
   automatically block this request in 1:42"); the post gives that time
@@ -936,7 +941,8 @@ request. Two rules decide it:
      before.)
 - **How the answer is given** is read off the screen too, and a key that would
   mean something else is never sent:
-  - the option list (footer "Tab to amend"): the digit selects and submits;
+  - the option list (footer "Tab to amend"; from 2.1.355 one that starts with
+    "tab to amend"): the digit selects and submits;
   - the same list after someone pressed Tab at the terminal (its first row
     reads "Yes, and tell Claude what to do next", or its last "No, and tell
     Claude what to do differently" — a digit would be typed into that field):
@@ -973,9 +979,37 @@ request. Two rules decide it:
   put in tmux's copy mode takes the key into that mode, not into Claude Code:
   the post is spent and the prompt posted anew. (The start-up screens of a
   launch are answered in the session as it was just created: one pane.)
+- **Multiple-choice questions** (AskUserQuestion) are posted part by part. In the
+  layout of 2.1.355 ("Ask · …") each key of an answer goes out only after the
+  screen showed what the one before it did:
+  - single choice: the option's digit. Your own words: the digit of "Type
+    something else", the text, and Enter only if the row then holds that text,
+    blanks included. Over several rows each break must be one the terminal has
+    to make there: at a blank of the text, or inside a word longer than a row.
+    (Blanks at a row break are not drawn, so an extra one there goes unnoticed.
+    Likewise, if someone at the terminal adds only a final blank to that same
+    answer while it is being given, that can go unnoticed, in the row and on
+    the review.)
+    Otherwise Enter is not sent, and the reply says how to finish: with `peek`
+    and, if the cursor is still on that row, `press <hand> enter`;
+  - pick any: the digits of the options that are not yet as the answer wants
+    them, then Right, and Enter on the Submit row when it is the only part.
+    Your own words are taken there only at the terminal;
+  - the review of a dialog with several parts is submitted only if every part
+    was answered from here and the review lists each answer as it was given.
+    Enter goes out once for it. The answers are kept in memory only: after a
+    restart of the spawner in the middle of a dialog, its review is not
+    submitted. Nor is one with a part answered at the terminal, or with an
+    answer that differs, is cut off or cannot be compared (an option whose label
+    takes more than one row, say). Such a review is posted with what is left to
+    do: `peek <hand>`, then `press <hand> enter` or `press <hand> esc`.
+  A question is posted for the terminal, and takes no answer, while its
+  free-text row is in use, while the cursor is on none of its options, when it
+  shows rows the bot does not know, or when the terminal cannot be made tall
+  enough for it. Questions of earlier versions are handled as before.
 - `press` is not part of any of this: it sends raw keys — to the hand's own
-  pane — with no check of what is on screen, and no post or reply suggests it
-  for a prompt.
+  pane — with no check of what is on screen. Only a post or reply about
+  something that takes no `answer` suggests it.
 - "Answer sent" confirms the key, not the outcome. If the bot cannot look at the
   screen after sending, or cannot save its record of what it sent, it says so
   on the "Answer sent" reply — the key is out, do not send it again. It reports

@@ -96,7 +96,7 @@ export function headerSafe(v: string): string {
 const DEV_CHANNELS_RE = /Loading development channels|local development/i;
 const API_KEY_RE = /Do you want to use this API key\?/i;
 const BYPASS_RE = /Bypass Permissions mode/i;
-const TRUST_RE = /Do you trust the files in this folder|Is this a project you created or one you trust/i;
+const TRUST_RE = /Do you trust the files in this folder|Is this a project you created or one you trust|^ *Trust this folder\?$/im;
 const READY_RE = /bypass permissions on|\? for shortcuts/i;
 const OPTION_RE = /^\s*(?:❯\s*)?(\d+)\.\s+(.*\S)\s*$/;
 

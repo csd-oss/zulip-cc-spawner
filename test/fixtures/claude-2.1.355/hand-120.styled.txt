@@ -1,0 +1,22 @@
+ [38;5;248m [39mDeleting the empty probe file created earlier in /tmp (expected to prompt)
+  [38;5;248m⎿  $ rm -rf "$(printf %s /tmp/opus56-probe)"[39m
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────
+ [1mBash command[0m
+[1m[38;5;153m [0m[38;5;248mDelete the empty probe file created earlier in /tmp (expected to prompt)[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ [39mrm -rf "$(printf %s /tmp/opus56-probe)"
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ [2m[39m│ [0mDangerous rm operation on statically-unresolvable target: command
+ [2m│ [0msubstitution output
+ [38;5;220m⚠ Claude Code will automatically block this request in 0:51, to avoid holding[39m
+[38;5;220m up an unattended session[39m
+
+
+ Do you want to proceed?
+ [38;5;153m❯ [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mNo
+
+ [38;5;248mtab to amend · ctrl+x r to report unwanted prompt · esc to cancel[39m

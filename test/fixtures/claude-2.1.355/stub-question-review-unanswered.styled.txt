@@ -1,0 +1,46 @@
+
+
+[38;5;114m●[39m Agent "probe" finished[38;5;248m · 5s[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m∷ Interrupted · What should Claude do instead?[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:heredoc[39m
+
+[49m  [38;5;248mDid not run [1m1[0m[38;5;248m call
+  ⎿  $ cat <<'END'[39m
+     [38;5;248mscratch line 0…
+  ⎿  Interrupted · What should Claude do instead?[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:day[39m
+
+[38;5;248m[49m●[39m Answered Claude's questions:
+[38;5;248m  ⎿  · Which day? → Wed 1[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mChurned for 0s · done 11:46 AM[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:day[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which day? (Mon / Tue)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:multi1[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which sizes? (S / M / L)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:two[39m
+
+[49m────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m  Colour   Sizes  [1;7m Submit [0m
+
+  [1mColour:[0m  [38;5;248mNot answered[39m
+  [1mSizes:[0m   [38;5;248mNot answered[39m
+
+  [38;5;153m❯[39m [38;5;248m1. [38;5;153mSubmit answers[39m
+    [38;5;248m2. [39mCancel
+
+  [38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[39m

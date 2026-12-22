@@ -85,13 +85,27 @@ import { canonicalHandTarget } from './names.js';
  *  - Esc cancels the whole dialog (tool_result becomes a rejection)
  * Every dialog screen carries the "Chat about this" footer entry — the marker.
  *
+ * On claude 2.1.355 the same dialog is another screen (parseAskPane): under the
+ * rule that opens it "Ask · Day" or, with several parts, "Ask  Colour ✔   Sizes
+ * Submit"; the free-text row reads "Type something else"; there is no "Chat
+ * about this"; the footer says what the keys do where the cursor is. Verified
+ * live there: on a single-select a digit selects and submits (or moves on); on
+ * the free-text row a digit is text; a multi-select's digits toggle, Right
+ * leaves it — for the next part, or, when it is the only one, for its Submit
+ * row, where Enter submits; the review lists the answers over "1. Submit
+ * answers", where Enter submits. Answers there go in steps, each key only after
+ * the screen showed what the one before it did. Its review is submitted only
+ * when it shows, for every part, the answer given from here (reviewShows), and
+ * once (TranscriptWatcher.submitReview).
+ *
  * PERMISSION PROMPTS are bridged the same way (verified live 2026-09-01,
  * claude 2.1.258): even under --dangerously-skip-permissions, Claude Code still
  * stops on a few safety checks ("Dangerous rm operation on possibly-empty
  * variable path: …") with a `Do you want to proceed? ❯ 1. Yes / 2. No` dialog
  * and an "Esc to cancel · Tab to amend" footer. A "No" yields an is_error
  * tool_result "The user doesn't want to proceed with this tool use…". Digits
- * select AND submit in the cursor list (the screen-reader layout wants digit
+ * select AND submit in the cursor list (2.1.355: the same list, footer "tab to
+ * amend · … · esc to cancel"; the screen-reader layout wants digit
  * then Enter: typed, checked on screen, then submitted — see injectAnswer). Resolution is observed pane-side
  * (the dialog disappears). A subagent's prompt ("Bash command · from the …
  * agent") has its tool_use in the subagent's own transcript, not the hand's.
@@ -125,8 +139,10 @@ export interface PendingQ {
    *  several keys: a request asked after it that reads the same could not be
    *  told from it; `layout` — it is on screen from its heading, with rows
    *  between the request and its question that this layout is not known to
-   *  have (screen-reader layout). */
-  terminalWhy?: 'input' | 'cut' | 'lookalike' | 'unbound' | 'layout';
+   *  have (screen-reader layout). Questions: `cut`, `input`, `layout` likewise;
+   *  `field` — the free-text row is in use; `review` — the answers wait to be
+   *  submitted, and not all of them are known to come from here. */
+  terminalWhy?: 'input' | 'cut' | 'lookalike' | 'unbound' | 'layout' | 'field' | 'review';
   /** Permission prompts: how the dialog takes its answer, where that is known.
    *  `list` — the cursor list: a digit selects and submits. `amend` — that
    *  list after Tab: the cursor row is a text field, Tab switches back.
@@ -144,9 +160,41 @@ export interface PendingQ {
   expiry?: { rows: [number, number]; clock: string; seconds?: number; about?: number; at?: number };
   question: string;
   multiSelect: boolean;
-  options: { label: string }[];
+  /** `more`: the rows under the option's first one (2.1.355 questions). */
+  options: { label: string; more?: string }[];
   /** The dialog number of the "Type something." entry (free-text answers). */
   textOptionIndex?: number;
+  /** A free-text row there is, but no verified way to fill it from here. */
+  textAtTerminal?: boolean;
+  /** Questions of the 2.1.355 layout: where the keys go now. */
+  ask?: AskState;
+}
+
+export interface AskState {
+  /** The row the cursor is on: an option, the free-text row, or the row that
+   *  leaves a multi-select. Absent: none of these. */
+  on?: 'option' | 'text' | 'submit';
+  /** Numbers of the ticked options (multi-select). */
+  checked: number[];
+  /** What the free-text row holds, a line for each of its rows. */
+  typed: string;
+  /** How many characters a row of it takes; absent when the pane does not show. */
+  width?: number;
+  /** One part of several: Right goes to the next. */
+  tabs: boolean;
+  /** …which one, by its heading; absent when the pane does not show it. */
+  part?: string;
+  /** The parts that have an answer. */
+  done: string[];
+}
+
+/** The review screen of a 2.1.355 dialog. */
+export interface Review {
+  parts: string[];
+  /** The rows that list the answers. */
+  rows: string[];
+  /** The pane's width. */
+  cols: number;
 }
 
 export interface PendingQuestion {
@@ -167,9 +215,9 @@ export interface PendingQuestion {
    *  resolution notice for permission prompts, which resolve pane-side. Only
    *  that: whether the post has had its answer is `answered`. */
   answeredWith?: string;
-  /** Keys of a checked answer (`answer`, not raw `press`) went to the prompt
-   *  this post presents. One post takes one answer; nothing sent later — raw
-   *  keys included — makes it take another. */
+  /** Keys of a checked answer (`answer`, not raw `press`) went to the dialog
+   *  this post presents. A permission prompt's post takes one answer; nothing
+   *  sent later — raw keys included — makes it take another. */
   answered?: boolean;
   /** The post shows only the head and the tail of a very long request. It is
    *  not approved from Zulip on that: `show` posts all of it first. */
@@ -199,7 +247,10 @@ export interface OpenToolUse {
 
 export type PaneDialog =
   | { kind: 'none' }
-  | { kind: 'review' }
+  /** `review`: the 2.1.355 screen, whose answers can be compared; `q`: that
+   *  screen as a question for the terminal, for when they are not the ones
+   *  given from here. */
+  | { kind: 'review'; review?: Review; q?: PendingQ }
   /** `awaitsToolUse`: looks like the hand's own Bash prompt, but no pending
    *  tool_use shows it — its transcript line may not have been written yet. */
   | { kind: 'question'; q: PendingQ; parts?: string[]; awaitsToolUse?: boolean };
@@ -218,6 +269,13 @@ const PERM_TAIL_RE = /^(.*?)\s*\b(Esc to cancel\b.*)$/;
  *  footer: Tab switches it to amending the answer with typed text. In that
  *  mode (footer "Esc to cancel" alone) a digit is text, not a choice. */
 const DIGIT_LIST_FOOTER_RE = /\bTab to amend\b/;
+/** The same block on 2.1.355, where the footer ends "esc to cancel": the list
+ *  starts it with "tab to amend", whatever other hints follow; the amended list
+ *  has at most the report hint. Any other text before it is not known here. */
+const PERM_HINTS_TAIL_RE = /^(?:(.*?)\s+)??((?:tab to amend · (?:.* · )?|ctrl\+x r to report unwanted prompt · )?esc to cancel)$/;
+const DIGIT_LIST_HINTS_RE = /^tab to amend · /;
+/** 2.1.355 says so when the top of a prompt is off screen. */
+const HIDDEN_ROWS_RE = /^\s*↑ \d+ more lines?\s*$/;
 /** The title row of the hand's own Bash prompt, with its place in the queue
  *  when several requests wait. A subagent's reads "Bash command · from the
  *  general-purpose agent" (in two columns on a narrow pane), and its tool_use
@@ -255,6 +313,22 @@ const EXPIRY_NOTICE_RE = /^⚠ClaudeCodewillautomatically(?:block|deny)thisreque
 /** A notice wraps over a few rows; more than this is not one. */
 const EXPIRY_MAX_ROWS = 8;
 
+const ASK_HEAD_RE = /^ {2}Ask(?: |$)/;
+const ASK_ROW_RE = /^ {2}([❯ ]) (\d+)\. (.*\S)$/;
+const ASK_BOX_RE = /^\[([ ✔])\] (.*)$/;
+const ASK_LEAVE_RE = /^ {2}([❯ ]) {4}(?:Next|Submit)$/;
+const ASK_UNDER_RE = /^ {7,}\S/;
+const ASK_HIDDEN_RE = /^ {1,2}(?:↑ \d+ more lines?|(?:↑ \d+ more lines? · )?\+\d+ more options?)$/;
+const ASK_TEXT_ROW = 'Type something else';
+const ASK_FOOTER_START_RE = /^ {2}(?:↑\/↓ to navigate|(?:enter|space) to \w+) · /;
+const ASK_HINT_RE = /^(?:↑\/↓ to navigate|←\/→ to switch|enter to (?:select|submit|confirm)|space to toggle|ctrl\+g to edit in \S.*|esc to cancel)$/;
+/** Columns left of the free-text row's text, and free to the right of it. */
+const ASK_TEXT_MARGINS = [7, 3];
+/** Columns free to the right of an answer on the review. */
+const REVIEW_MARGIN = 2;
+/** A footer wraps over at most this many rows. */
+const ASK_FOOTER_MAX_ROWS = 4;
+
 const collapse = (s: string): string => s.replace(/\s+/g, ' ').trim();
 const squeeze = (s: string): string => s.replace(/\s+/g, '');
 
@@ -289,10 +363,13 @@ function boldAfter(params: string, bold: boolean): boolean {
  * "Bash command" bold. On 2.1.306 and 2.1.323 a description in that position
  * is dim, not bold: the TUI shows an ESC in it as "\uFFFD" and does not
  * render markdown there.
+ *
+ * `blanks`: how many blanks were cut off each row's end.
  */
-function readCapture(capture: string): { lines: string[]; bold: string[] } {
+function readCapture(capture: string): { lines: string[]; bold: string[]; blanks: number[] } {
   const lines: string[] = [];
   const bold: string[] = [];
+  const blanks: number[] = [];
   let on = false;
   for (const raw of capture.split('\n')) {
     let text = '';
@@ -313,8 +390,9 @@ function readCapture(capture: string): { lines: string[]; bold: string[] } {
     text = text.replace(/ +$/, '');
     lines.push(text);
     bold.push(mask.slice(0, text.length));
+    blanks.push(mask.length - text.length);
   }
-  return { lines, bold };
+  return { lines, bold, blanks };
 }
 
 /** The text of a pane capture, without the attributes `capture-pane -e` adds. */
@@ -597,9 +675,12 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
   // The footer wraps on narrow panes and grows hints ("· Tab to amend",
   // "· ctrl+x ctrl+k twice to stop background agents"): read the block whole,
   // and ask only that it is there and what, if anything, stands before it.
-  const tail = lines.slice(i, end).map((row) => row.trim()).filter(Boolean).join(' ').match(PERM_TAIL_RE);
+  const under = lines.slice(i, end).filter((row) => row.trim());
+  const hidden = HIDDEN_ROWS_RE.test(under[0] ?? '');
+  const block = under.slice(hidden ? 1 : 0).map((row) => row.trim()).join(' ');
+  const tail = block.match(PERM_TAIL_RE) ?? block.match(PERM_HINTS_TAIL_RE);
   if (!tail) return { kind: 'none' };
-  const [, instructions, footer] = tail;
+  const [, instructions = '', footer] = tail;
   const ax = instructions.match(AX_PERMISSION_INPUT_RE);
   const axInput = !!ax;
   // Digits select-and-submit only in the cursor list, and a cursor alone does
@@ -612,7 +693,7 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
   // unknown instructions, no single cursor, more options than digits — takes
   // no key from here.
   const listed = instructions === '' && cursors === 1 && options.length <= 9;
-  const amendable = DIGIT_LIST_FOOTER_RE.test(footer);
+  const amendable = DIGIT_LIST_FOOTER_RE.test(footer) || DIGIT_LIST_HINTS_RE.test(footer);
   // What is in the screen-reader input: shown after the instruction, one
   // space on. Anything else there — a field with blanks in it, which cannot be
   // counted from here — is not an input this is known to read (`fieldRead`).
@@ -635,7 +716,7 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
   // Where the dialog starts, if the pane proves it; the rows from there down
   // are then the request, whole. Without that the post shows every row there
   // is, under no title of its own.
-  const titleAt = axInput ? undefined : dialogTitleRow(prefix, frame, bold[0] ?? '');
+  const titleAt = axInput || hidden ? undefined : dialogTitleRow(prefix, frame, bold[0] ?? '');
   const titleIdx = axInput ? (headings.length === 1 ? headings[0] : -1) : titleAt ?? -1;
   const title = titleIdx >= 0 ? (axInput ? prefix[titleIdx].match(AX_PERMISSION_TITLE_RE)![1] : prefix[titleIdx].trim()) : undefined;
   // The screen-reader layout quotes all the request supplies ("> …" rows, also
@@ -652,7 +733,7 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
   // question must be that block, the notice and the TUI's known hint rows:
   // any other row there is a layout not known here (`strange`), which is not
   // the same as a prompt whose top is off screen.
-  const proven = axInput ? titleIdx >= 0 : titleAt !== undefined;
+  const proven = !hidden && (axInput ? titleIdx >= 0 : titleAt !== undefined);
   const strange = axInput && proven &&
     !prefix.slice(quoted).every((row, j) => !row.trim() || AX_HINT_ROW_RE.test(row) || (notice !== undefined && quoted + j >= notice.start && quoted + j < notice.end));
 
@@ -704,6 +785,156 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
   };
 }
 
+/**
+ * An open AskUserQuestion as 2.1.355 draws it; undefined when the pane shows
+ * none. It is the last thing on the pane, under the rule that opens it: all a
+ * question supplies is drawn indented, so a rule at the margin is the dialog's
+ * own. Whatever is not one of the rows known from that layout makes it a
+ * question for the terminal, and so does a cursor on anything but an option: a
+ * digit is a choice only there.
+ */
+function parseAskPane(lines: string[], bold: string[], blanks: number[]): PaneDialog | undefined {
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
+  let foot = end - 1;
+  while (foot >= 0 && foot > end - ASK_FOOTER_MAX_ROWS && !ASK_FOOTER_START_RE.test(lines[foot])) foot--;
+  if (foot < 0 || !ASK_FOOTER_START_RE.test(lines[foot])) return undefined;
+  const hints = lines.slice(foot, end).map((row) => row.trim()).join(' ').split(' · ');
+  if (hints.at(-1) !== 'esc to cancel') return undefined;
+  let rule = foot - 1;
+  while (rule >= 0 && !SEPARATOR_RE.test(lines[rule])) rule--;
+  const framed = rule >= 0 && ASK_HEAD_RE.test(lines[rule + 1]);
+  if (!framed) {
+    // With its rule off screen it is known by its footer and its own rows.
+    if (rule >= 0 || !hints.every((hint) => ASK_HINT_RE.test(hint))) return undefined;
+    const last = lines.slice(0, foot).map((row) => row.match(ASK_ROW_RE)).filter((m) => m !== null).at(-1);
+    if (last?.[3].replace(ASK_BOX_RE, '$2') !== ASK_TEXT_ROW && !lines.slice(0, foot).some((row) => ASK_HIDDEN_RE.test(row))) return undefined;
+  }
+
+  let top = rule + 1;
+  if (framed) while (top < foot && lines[top].trim()) top++;
+  const head = lines.slice(rule + 1, top).map((row) => row.trim()).join('   ');
+  const tabs = head.match(/^Ask {2,}(\S.*?) {3}Submit$/)?.[1].split(/ {3}/).map((tab) => tab.trim());
+  const parts = tabs?.map((tab) => tab.replace(/ ✔$/, ''));
+  // The heading of the part on screen is bold, like "Ask" before it.
+  const lit = lines.slice(rule + 1, top).map((row, i) => row.split('').filter((_, j) => bold[rule + 1 + i][j] === '1').join('')).join('');
+  const part = parts?.filter((name) => name === lit.replace(/^Ask/, '').replace(/ ✔ *$/, '').trim());
+  const body = lines.slice(top, foot);
+
+  let first = body.findIndex((row) => ASK_ROW_RE.test(row));
+  if (first === -1) first = body.length;
+  const question = body.slice(0, first).map((row) => row.replace(/^ {2}│/, '').trim()).filter(Boolean).join(' ');
+  const rows: { cursor: boolean; label: string; box?: boolean; under: string[] }[] = [];
+  let leave: { cursor: boolean } | undefined;
+  let hidden = !framed;
+  let strange = framed && !tabs && !/^Ask · \S/.test(head);
+  let typedEnd = 0;
+  for (const [i, row] of body.entries()) {
+    if (i < first || !row.trim()) continue;
+    const m = row.match(ASK_ROW_RE);
+    const at = rows.at(-1);
+    const out = at?.box !== undefined ? row.match(ASK_LEAVE_RE) : null;
+    if (m && !leave) {
+      if (m[2] !== String(rows.length + 1)) strange = true;
+      const box = m[3].match(ASK_BOX_RE);
+      rows.push({ cursor: m[1] === '❯', label: box ? box[2] : m[3], ...(box ? { box: box[1] === '✔' } : {}), under: [] });
+      typedEnd = top + i;
+    } else if (out && !leave) leave = { cursor: out[1] === '❯' };
+    else if (ASK_HIDDEN_RE.test(row)) hidden = true;
+    else if (at && !leave && ASK_UNDER_RE.test(row)) {
+      at.under.push(row.slice(ASK_TEXT_MARGINS[0]));
+      typedEnd = top + i;
+    }
+    else strange = true;
+  }
+
+  const labelled = (list: typeof rows) => list.map((r) => ({ label: r.label, ...(r.under.length ? { more: r.under.map((row) => row.trim()).join(' ') } : {}) }));
+  const detail = lines.slice(rule + 1, foot).join('\n').trimEnd();
+  const forTerminal = (why: NonNullable<PendingQ['terminalWhy']>) => ({ requiresTerminal: true, terminalWhy: why, detail });
+
+  if (tabs && !hidden && !strange && rows.map((r) => r.label).join('\n') === 'Submit answers\nCancel') {
+    const q: PendingQ = { question: 'Submit these answers?', multiSelect: false, options: labelled(rows), ...forTerminal('review') };
+    const ready = tabs.every((tab) => tab.endsWith(' ✔')) && rows[0].cursor && !rows[1].cursor && hints.includes('enter to select');
+    const review = { parts: parts!, rows: body.slice(0, first).filter((row) => row.trim()), cols: lines[rule].length };
+    return ready ? { kind: 'review', review, q } : { kind: 'question', q, parts };
+  }
+
+  // The free-text row is always the last one.
+  const text = rows.at(-1);
+  const options = rows.slice(0, -1);
+  const multiSelect = rows.length > 0 && rows.every((r) => r.box !== undefined) && leave !== undefined;
+  if (!multiSelect && rows.some((r) => r.cursor && r.box !== undefined)) strange = true;
+  const cursors = [...rows, ...(leave ? [leave] : [])].filter((r) => r.cursor);
+  const on: AskState['on'] = cursors.length !== 1 ? undefined : cursors[0] === text ? 'text' : cursors[0] === leave ? 'submit' : 'option';
+  // The cursor's own cell follows what is typed; a blank before it is text.
+  const typed = !text || (text.label === ASK_TEXT_ROW && !text.under.length) ? '' : [text.label, ...text.under].join('\n') + ' '.repeat(Math.max(0, blanks[typedEnd] - 1));
+  const why: PendingQ['terminalWhy'] = hidden ? 'cut'
+    : strange || !question || options.length === 0 || options.length > 8 ? 'layout'
+    : on === 'text' || typed || text?.box ? 'field'
+    : on !== 'option' || !hints.includes(multiSelect ? 'space to toggle' : 'enter to select') ? 'input'
+    : undefined;
+  return {
+    kind: 'question',
+    q: {
+      question,
+      multiSelect,
+      options: labelled(options),
+      ...(multiSelect ? { textAtTerminal: true } : { textOptionIndex: rows.length }),
+      ask: { ...(on ? { on } : {}), checked: options.flatMap((r, i) => (r.box ? [i + 1] : [])), typed, ...(framed ? { width: lines[rule].length - ASK_TEXT_MARGINS[0] - ASK_TEXT_MARGINS[1] } : {}),
+        tabs: !!tabs, ...(part?.length === 1 ? { part: part[0] } : {}), done: parts?.filter((_, i) => tabs![i].endsWith(' ✔')) ?? [] },
+      ...(why ? forTerminal(why) : {}),
+    },
+    ...(parts ? { parts } : {}),
+  };
+}
+
+/** Do `rows` show exactly `text`, broken only where the TUI has to (2.1.355): a
+ *  word that does not fit starts the next row, and one longer than a row is
+ *  broken at a row's end. Blanks at a break are not drawn, so how many there
+ *  are is not told; a break that may or may not have one is not accepted. */
+function showsText(rows: string[], text: string, width: number): boolean {
+  let at = 0;
+  for (const [i, row] of rows.entries()) {
+    if (!text.startsWith(row, at)) return false;
+    at += row.length;
+    if (i === rows.length - 1) break;
+    const blanks = text.slice(at).match(/^ */)![0].length;
+    const word = rows[i + 1].match(/^\S*/)![0].length;
+    const full = row.length >= width;
+    // Without a blank between them the two would be one word too long for a row.
+    const long = row.match(/\S*$/)![0].length + word > width;
+    if (blanks ? row.length + 1 + word <= width || (full && long) : !full || !long) return false;
+    at += blanks;
+  }
+  return at === text.length;
+}
+
+/** Does this review list, for every part, the answer given from here (`given`,
+ *  by the part's heading), and nothing else? */
+export function reviewShows({ parts, rows, cols }: Review, given: ReadonlyMap<string, string>): boolean {
+  const from = 2 + Math.max(...parts.map((part) => part.length)) + 3;
+  let next = 0;
+  return parts.every((part) => {
+    const answer = given.get(part);
+    if (answer === undefined || !rows[next]?.startsWith(`  ${part}:`.padEnd(from))) return false;
+    const shown = [rows[next++]];
+    while (next < rows.length && !rows[next].slice(0, from).trim()) shown.push(rows[next++]);
+    return showsText(shown.map((row) => row.slice(from)), answer, cols - from - REVIEW_MARGIN);
+  }) && next === rows.length;
+}
+
+/** An answer as the review lists it; undefined when two options read the same,
+ *  so that it would not tell which was picked. */
+function onReview(q: PendingQ, parsed: ParsedAnswer): string | undefined {
+  if (parsed.kind === 'text') return oneLine(parsed.text);
+  if (parsed.kind !== 'digits') return undefined;
+  const labels = q.options.map((o) => o.label);
+  const picked = labels.filter((_, i) => parsed.nums.includes(i + 1));
+  if (picked.some((label) => labels.indexOf(label) !== labels.lastIndexOf(label))) return undefined;
+  return q.multiSelect ? picked.map((label) => (/[",]/.test(label) ? JSON.stringify(label) : label)).join(', ') : picked[0];
+}
+const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' ');
+
 /** Parse a captured tmux pane for an open AskUserQuestion dialog or a tool
  *  permission prompt (both block the session; both are bridged). `pane` is the
  *  capture, best taken with attributes (`capture-pane -e`): a plain one cannot
@@ -712,7 +943,9 @@ function parsePermissionPane(lines: string[], bold: string[], open: OpenToolUse[
  *  permission prompt be tied to the request it asks about; without it the
  *  prompt is identified by its rows. */
 export function parseDialogPane(pane: string, open: OpenToolUse[] = []): PaneDialog {
-  const { lines, bold } = readCapture(pane);
+  const { lines, bold, blanks } = readCapture(pane);
+  const ask = parseAskPane(lines, bold, blanks);
+  if (ask) return ask;
   const permission = parsePermissionPane(lines, bold, open);
   if (permission.kind !== 'none') return permission;
 
@@ -807,8 +1040,17 @@ export function dialogSig(q: PendingQ): string {
     // prompt has no countdown and is on its option list (parsePermissionPane).
     return JSON.stringify(['permission', q.title, q.detail, q.question, labels, false]);
   }
-  return [q.kind ?? 'question', q.title ?? '', q.detail ?? '', q.question, ...q.options.map((o) => o.label)].join('§');
+  if (q.requiresTerminal) {
+    // One notification while it reads the same, wherever the cursor is; the
+    // rows count where the question itself could not be read off them.
+    const rows = q.terminalWhy === 'field' || q.terminalWhy === 'input' ? '' : (q.detail ?? '').replaceAll('❯', ' ');
+    return JSON.stringify(['question', 'terminal', q.terminalWhy, questionKey(q), rows]);
+  }
+  return questionKey(q);
 }
+
+const questionKey = (q: PendingQ): string =>
+  [q.kind ?? 'question', q.title ?? '', q.ask ? '' : q.detail ?? '', q.question, ...q.options.map((o) => (o.more ? `${o.label}\n${o.more}` : o.label))].join('§');
 
 /**
  * Identity of the REQUEST a permission prompt shows, whichever way it takes
@@ -821,7 +1063,7 @@ export function dialogSig(q: PendingQ): string {
  * word ("Yes, and tell Claude what to do next" is "Yes").
  */
 export function requestKey(q: PendingQ): string {
-  if (q.kind !== 'permission') return dialogSig(q);
+  if (q.kind !== 'permission') return questionKey(q);
   const labels = q.options.map((o, i) => (q.entry === 'amend' && i + 1 === q.cursor ? o.label.split(',')[0] : o.label));
   const what = q.toolUseId ? ['tool_use', q.toolUseId, q.shown]
     : q.lookalikes ? ['tool_uses', q.lookalikes, q.shown]
@@ -923,14 +1165,51 @@ export function formatQuestionPosts(entry: BotEntry, pending: PendingQuestion, s
     pending.parts && pending.parts.length > 1
       ? `\n*(part of a ${pending.parts.length}-question dialog — ${pending.parts.join(', ')} — I'll post each part as it comes up)*`
       : '';
+  if (q.requiresTerminal) return { posts: [formatTerminalQuestion(entry, q, spawner, target)], abridged: false };
   const parts: string[] = [
     `❓ **${entry.personaName}** is asking a multiple-choice question — its session is **blocked on a dialog and cannot see Zulip**. 🤖 Answering in natural language will NOT work (that includes other models): answers must go through me, via @-mention:`,
-    `\`@**${spawner}** answer ${target} <choice>\` — a number (\`2\`)${q.multiSelect ? ', several (`1,3`)' : ''}, custom text (\`text: …\`), or \`esc\` to dismiss. In this topic, \`@**${spawner}** <choice>\` is enough.`,
+    `\`@**${spawner}** answer ${target} <choice>\` — a number (\`2\`)${q.multiSelect ? ', several (`1,3`)' : ''}, ${q.textAtTerminal ? '' : 'custom text (\`text: …\`), '}or \`esc\` to dismiss${q.textAtTerminal ? ' (your own words only at its terminal)' : ''}. In this topic, \`@**${spawner}** <choice>\` is enough.`,
     `**${q.question}**${q.multiSelect ? ' *(pick any)*' : ''}${partsNote}`,
   ];
-  for (const [i, opt] of q.options.entries()) parts.push(`> ${i + 1}. **${opt.label}**`);
+  for (const [i, opt] of q.options.entries()) parts.push(`> ${i + 1}. **${opt.label}**${opt.more ? ` — ${opt.more}` : ''}`);
   const post = parts.join('\n');
   return { posts: [post.length > POST_BUDGET ? post.slice(0, POST_BUDGET - 1) + '…' : post], abridged: false };
+}
+
+/** Rows of a question for the terminal that are posted: more than any that
+ *  fits a pane of ordinary height. */
+const TERMINAL_QUESTION_ROWS = 6000;
+
+/** Would Enter submit what the free-text row holds? With the cursor on an
+ *  option it takes that option, whatever was typed below; on an empty row, or
+ *  in a multi-select, what it does is not known here. */
+const enterSubmitsText = (q: PendingQ): boolean =>
+  q.terminalWhy === 'field' && !q.multiSelect && q.ask?.on === 'text' && q.ask.typed.trim() !== '';
+
+function formatTerminalQuestion(entry: BotEntry, q: PendingQ, spawner: string, target: string): string {
+  const why = q.terminalWhy === 'cut' ? "Part of it is off the hand's screen, and I could not make its terminal tall enough to show it."
+    : q.terminalWhy === 'field' ? 'Its free-text row is in use at the terminal, where a number could be typed into it instead of choosing an option.'
+    : q.terminalWhy === 'review' ? 'Its answers wait to be submitted. I do that myself only once, and only when each of them was given from here and shows on this screen as it was given — which I cannot say of these.'
+    : q.terminalWhy === 'layout' ? 'Its screen shows rows I do not know from such a question, so I cannot tell what a key would do.'
+    : 'Its cursor is not on one of the options, so I cannot tell what a key would do.';
+  const rows: string[] = [];
+  let size = 0;
+  for (const row of (q.detail ?? '').split('\n')) {
+    size += row.length + 1;
+    if (size > TERMINAL_QUESTION_ROWS) break;
+    rows.push(row);
+  }
+  let ticks = 3;
+  for (const run of rows.join('\n').match(/`{3,}/g) ?? []) ticks = Math.max(ticks, run.length + 1);
+  const keys: Record<string, string> = q.terminalWhy === 'review' ? { enter: 'takes the row the ❯ is on (`Submit answers` submits)', esc: 'dismisses the question' }
+    : enterSubmitsText(q) ? { enter: 'submits what the free-text row holds, while the ❯ is on that row', esc: 'dismisses the question' }
+    : { '<key>': 'sends it one key' };
+  return [
+    `❓ **${entry.personaName}** is asking a multiple-choice question — its session is **blocked on a dialog and cannot see Zulip**.`,
+    `${why} This question requires terminal input: I pass on no answer to it. \`@**${spawner}** show ${target}\` reads its screen again.`,
+    byKey(spawner, target, keys),
+    fenced(rows, ticks),
+  ].join('\n');
 }
 
 /** A request that takes more posts than this is posted as its two ends, and
@@ -941,6 +1220,13 @@ const ABRIDGED_END = 2400;
 /** A post of a request's rows has at least this much room for them, or the
  *  request is not posted whole at all. */
 const MIN_ROWS_ROOM = 2000;
+
+/** What a post that takes no answer leaves to do from Zulip. `keys`: what to
+ *  press, and what that does. */
+function byKey(spawner: string, target: string, keys: Record<string, string>): string {
+  const press = Object.entries(keys).map(([key, does]) => `\`@**${spawner}** press ${target} ${key}\` ${does}`).join(', ');
+  return `It takes no \`answer\`, but you can still act on it from here: \`@**${spawner}** peek ${target}\` shows its screen, ${press}. Keys go out as they are, with no check of what is on screen by then — look first.`;
+}
 
 /** Why a prompt is not answered from Zulip, for its post. */
 function terminalOnly(q: PendingQ): string {
@@ -957,7 +1243,7 @@ function terminalOnly(q: PendingQ): string {
       const how = q.expiry ? "it is under Claude Code's countdown"
         : q.entry === 'amend' ? 'someone at its terminal switched it to its text field (Tab), which takes an answer in two keys'
         : 'the hand runs the screen-reader layout, which takes an answer in two keys';
-      return `No pending call of the hand identifies this request (I can tie only its own Bash requests to one, and need its transcript for that), and ${how}: ` +
+      return `No pending call of the hand identifies this request (I can tie only its own Bash requests to one, and need its transcript for that — Claude Code may not write a call there until its prompt is settled), and ${how}: ` +
         `a request asked after it that reads the same could not be told from this one, so I will not pass on an answer. ${no}`;
     }
     case 'layout':
@@ -989,8 +1275,8 @@ function formatPermissionPosts(entry: BotEntry, q: PendingQ, spawner: string, ta
   const answer = `Answer with the displayed option number: \`@**${spawner}** answer ${target} <number>\`. In this topic, \`@**${spawner}** <number>\` is enough. Use \`esc\` to dismiss.`;
   const options = [`**${q.question}**`, ...q.options.map((opt, i) => `> ${i + 1}. **${opt.label}**`)];
   // The notice in the request counts from the post's time; this says when that is.
+  const when = q.expiry?.at !== undefined ? ` — <time:${new Date(q.expiry.at).toISOString().replace(/\.\d+Z$/, 'Z')}>` : '';
   if (q.expiry && !q.requiresTerminal) {
-    const when = q.expiry.at !== undefined ? ` — <time:${new Date(q.expiry.at).toISOString().replace(/\.\d+Z$/, 'Z')}>` : '';
     options.push(`⏳ Claude Code refuses this request by itself in ${q.expiry.clock}${when}. An answer after that is not passed on.`);
   }
   const blocked = `🔐 **${entry.personaName}** is waiting on a permission prompt — its session is **blocked on a dialog and cannot see Zulip**. 🤖 Natural-language replies will NOT reach it (other models included).`;
@@ -1003,6 +1289,10 @@ function formatPermissionPosts(entry: BotEntry, q: PendingQ, spawner: string, ta
   const how: string[] = [];
   if (q.requiresTerminal) {
     how.push(`${terminalOnly(q)} ${show} reads its screen again.`);
+    // Which key picks an option is not offered for a request that is not shown whole.
+    const keys = q.terminalWhy === 'cut' ? undefined : q.entry === 'list' ? '<number>' : q.entry === 'amend' ? 'tab <number>' : q.entry === 'reader' && !q.typed ? '<number> enter' : undefined;
+    how.push(byKey(spawner, target, keys ? { [keys]: 'picks that option' } : { '<key>': 'sends it one key' }) +
+      (q.expiry ? ` Claude Code refuses this request by itself when the countdown ends, in ${q.expiry.clock}${when}.` : ''));
   } else {
     how.push(...again, answer);
     if (q.entry === 'amend') {
@@ -1083,12 +1373,15 @@ const DIGITS_RE = /^\d+(\s*,\s*\d+)*$/;
 /** Parse an answer spec against the displayed question. */
 export function parseAnswerSpec(body: string, q: PendingQ): ParsedAnswer {
   const spec = body.trim();
+  const ownWords = (text: string): ParsedAnswer => (q.textAtTerminal
+    ? { kind: 'error', error: `this question takes your own words only at its terminal — pick by number (1-${q.options.length})` }
+    : { kind: 'text', text });
   if (!spec) return { kind: 'error', error: 'empty answer' };
   if (/^(esc|escape|dismiss|cancel)$/i.test(spec)) return { kind: 'esc' };
   const textMatch = spec.match(/^text:\s*(.*)$/is);
   if (textMatch) {
     const text = textMatch[1].trim();
-    return text ? { kind: 'text', text } : { kind: 'error', error: 'empty custom text' };
+    return text ? ownWords(text) : { kind: 'error', error: 'empty custom text' };
   }
   if (DIGITS_RE.test(spec)) {
     const nums = [...new Set(spec.split(',').map((n) => parseInt(n.trim(), 10)))];
@@ -1115,7 +1408,7 @@ export function parseAnswerSpec(body: string, q: PendingQ): ParsedAnswer {
     return { kind: 'error', error: `pick an option by number (1-${q.options.length}), \`yes\`/\`no\`, or \`esc\`` };
   }
   // Bare non-numeric answer = custom text.
-  return { kind: 'text', text: spec };
+  return ownWords(spec);
 }
 
 // ── Injection ──
@@ -1148,6 +1441,11 @@ export interface DialogTerminal {
   sendKeys(...keys: string[]): Promise<void>;
   /** Literal text. */
   sendText(text: string): Promise<void>;
+  /** The part of a dialog that `ask` shows has its answer from here: `answer`,
+   *  as the review will list it (undefined: that cannot be told). */
+  answered?(ask: AskState, answer: string | undefined): void;
+  /** Submit the review on screen if that is safe; false: nothing was sent. */
+  submitReview?(): Promise<boolean>;
 }
 
 /**
@@ -1200,14 +1498,16 @@ export async function injectAnswer(
     );
   }
   if (dialog.kind === 'review') {
-    throw new Error('the dialog is on its final review screen — `rescan` to refresh, or answer `1` after it reposts');
+    throw new Error(dialog.q
+      ? 'the dialog is on its final review screen — submit it at the terminal, or `rescan`'
+      : 'the dialog is on its final review screen — `rescan` to refresh, or answer `1` after it reposts');
   }
   if (!sameDialog(expected, dialog.q)) {
     throw new DialogChangedError('the dialog moved on to a different question (the request changed, or it expired and was asked again)', dialog);
   }
   let q = dialog.q;
   if (q.requiresTerminal) {
-    throw new Error('this permission prompt requires terminal input — no keys sent; respond in the terminal');
+    throw new Error(`this ${q.kind === 'permission' ? 'permission prompt' : 'question'} requires terminal input — no keys sent; respond in the terminal`);
   }
   if (parsed.kind === 'text' && q.textOptionIndex === undefined) throw new Error('this dialog has no free-text entry — pick a number');
   if (parsed.kind === 'error') throw new Error('unparsed answer'); // guarded by caller
@@ -1227,8 +1527,9 @@ export async function injectAnswer(
   };
   /** After a preparatory key: the screen must show the same request, taking
    *  its answer the way the next key needs — and no expiry notice that the
-   *  prompt the key went to cannot have. */
-  const step = async (ready: (now: PendingQ) => boolean, short: string): Promise<PendingQ> => {
+   *  prompt the key went to cannot have. `inUse`: the key was to leave a
+   *  question's options, for its free-text or Submit row. */
+  const step = async (ready: (now: PendingQ) => boolean, short: string | ((now: PendingQ) => string), inUse = false): Promise<PendingQ> => {
     await sleep(KEY_SETTLE_MS);
     let now: PaneDialog;
     try {
@@ -1236,10 +1537,10 @@ export async function injectAnswer(
     } catch (err) {
       throw new PartialAnswerError(`I could not look at its screen after that (${(err as Error).message})`, sent);
     }
-    if (now.kind !== 'question' || now.q.requiresTerminal || requestKey(now.q) !== request || !expiryAllows(q.expiry, now.q.expiry)) {
+    if (now.kind !== 'question' || (now.q.requiresTerminal && !inUse) || requestKey(now.q) !== request || !expiryAllows(q.expiry, now.q.expiry)) {
       throw new PartialAnswerError('its screen no longer shows the request the answer was for, so nothing more was sent', sent, now);
     }
-    if (!ready(now.q)) throw new PartialAnswerError(short, sent, now);
+    if (!ready(now.q)) throw new PartialAnswerError(typeof short === 'string' ? short : short(now.q), sent, now);
     return now.q;
   };
   try {
@@ -1266,6 +1567,33 @@ export async function injectAnswer(
       await key(digit);
       q = await step((now) => now.entry === 'reader' && now.typed === digit, `its input field does not show \`${digit}\`, so Enter was not sent`);
       await key('Enter');
+    } else if (q.ask && parsed.kind === 'digits' && q.multiSelect) {
+      // The answer is what is ticked in the end: a digit toggles, so it goes
+      // only to an option that is not as the answer wants it.
+      const { tabs } = q.ask;
+      const ticked = new Set(q.ask.checked);
+      const shown = (now: PendingQ) => now.ask!.checked.join() === [...ticked].sort((a, b) => a - b).join();
+      for (let n = 1; n <= q.options.length; n++) {
+        if (ticked.has(n) === parsed.nums.includes(n)) continue;
+        if (!ticked.delete(n)) ticked.add(n);
+        await key(String(n));
+        q = await step((now) => now.ask?.on === 'option' && shown(now), `its options are not ticked as my \`${n}\` should have left them`);
+      }
+      await key('Right');
+      if (!tabs) {
+        q = await step((now) => now.ask?.on === 'submit' && shown(now), 'its cursor did not get to the Submit row', true);
+        await key('Enter');
+      }
+    } else if (q.ask && parsed.kind === 'text') {
+      const text = oneLine(parsed.text);
+      await key(String(q.textOptionIndex));
+      q = await step((now) => now.ask?.on === 'text' && !now.ask.typed, 'its cursor did not get to an empty free-text row', true);
+      await term.sendText(text);
+      sent.push('the text');
+      q = await step((now) => now.ask?.on === 'text' && now.ask.width !== undefined && now.terminalWhy === 'field' && showsText(now.ask.typed.split('\n'), text, now.ask.width),
+        (now) => 'its free-text row does not show the text as sent, or not for certain, so Enter was not sent ' +
+          `(\`peek\` shows the row${enterSubmitsText(now) ? ', and `press <hand> enter` submits what it holds' : ' and where the cursor is'})`, true);
+      await key('Enter');
     } else if (parsed.kind === 'digits') {
       for (const n of parsed.nums) {
         await key(String(n));
@@ -1287,6 +1615,8 @@ export async function injectAnswer(
     throw new PartialAnswerError(`tmux failed (${(err as Error).message})`, sent);
   }
 
+  if (dialog.q.ask) term.answered?.(dialog.q.ask, onReview(dialog.q, parsed));
+
   // Single-question dialogs are done; multi-part ones either show the next
   // question (the watcher reposts it) or the review screen — confirm that.
   await sleep(700);
@@ -1297,6 +1627,10 @@ export async function injectAnswer(
     return `I could not look at its screen afterwards (${(err as Error).message}) — \`rescan\` to see what is open now.`;
   }
   if (after.kind === 'review' && q.kind !== 'permission') {
+    if (after.review) {
+      const sent = await term.submitReview?.().catch(() => false);
+      return sent ? undefined : 'its answers are on the final review screen, which I have not submitted — I post it at the next sweep if it stays open, with how to finish it.';
+    }
     try {
       await term.sendKeys('1');
     } catch {
@@ -1304,7 +1638,7 @@ export async function injectAnswer(
     }
     return undefined;
   }
-  if (after.kind === 'question' && (q.kind === 'permission' ? requestKey(after.q) === request : dialogSig(after.q) === expected.sig)) {
+  if (after.kind === 'question' && requestKey(after.q) === request) {
     return 'the dialog is still showing the same question after my keystrokes — it is posted again at the next sweep if it stays open (`show` does that now).';
   }
   if (q.kind === 'permission' && after.kind !== 'none') {

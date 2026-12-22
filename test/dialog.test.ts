@@ -543,8 +543,9 @@ for (const version of ['2.1.306', '2.1.323']) {
     assert.equal(q.toolUseId, undefined);
     assert.equal(q.terminalWhy, 'unbound');
     assert.equal(q.entry, 'list');
-    assert.match(s.posts.out[0], /No pending call of the hand identifies this request \(I can tie only its own Bash requests to one, and need its transcript for that\), and it is under Claude Code's countdown: a request asked after it that reads the same could not be told from this one, so I will not pass on an answer\. This permission prompt requires terminal input\. `@\*\*CC Spawner\*\* show scout` reads its screen again\./);
-    assert.doesNotMatch(s.posts.out[0], /answer scout|⏳|\bpress\b/);
+    assert.match(s.posts.out[0], /No pending call of the hand identifies this request \(I can tie only its own Bash requests to one, and need its transcript for that — Claude Code may not write a call there until its prompt is settled\), and it is under Claude Code's countdown: a request asked after it that reads the same could not be told from this one, so I will not pass on an answer\. This permission prompt requires terminal input\. `@\*\*CC Spawner\*\* show scout` reads its screen again\./);
+    assert.doesNotMatch(s.posts.out[0], /answer scout|⏳/);
+    assert.match(s.posts.out[0], /press scout <number>` picks that option/);
     assert.match(s.posts.out[0], /nonexistent[\s\S]*Dangerous rm operation[\s\S]*automatically (block|deny) this request in 1:59/);
     for (const tick of ['tick1', 'tick2']) {
       s.tmux.panes.set(s.e.tmuxSession, countdownPane(tick, version));
@@ -878,7 +879,9 @@ test('once the key is sent, failing to record it is reported as that — sent, a
     // What was sent is still known here, and the close-out says it.
     assert.equal(s.e.pendingQuestion?.answeredWith, label);
     await s.watcher.sweep();
-    assert.match(s.posts.out.at(-1)!, new RegExp(`is resolved — \\*\\*${label}\\*\\* sent from Zulip`));
+    const closed = s.posts.out.at(-1)!;
+    if (command.startsWith('press')) assert.match(closed, /^ℹ️ .* is no longer on screen — \*\*keys 2\*\* sent from Zulip\.$/);
+    else assert.match(closed, new RegExp(`^🚫 .* is resolved — \\*\\*${label}\\*\\* sent from Zulip`));
     assert.equal(s.e.pendingQuestion, undefined);
   }
   // Before any key the same failure sends nothing and says so.
@@ -1112,9 +1115,9 @@ test('input layouts not known here, and a prompt not shown from its start, send 
     await s.watcher.sweep();
     assert.match(s.posts.out.at(-1)!, /requires terminal input/);
     assert.doesNotMatch(s.posts.out.at(-1)!, /answer scout/);
-    // TASK-BYSTH: what the post offers instead of an answer — reading it again.
+    // What the post offers instead of an answer: reading it again, and raw keys.
     assert.match(s.posts.out.at(-1)!, /`@\*\*CC Spawner\*\* show scout` reads its screen again\.\n/);
-    assert.doesNotMatch(s.posts.out.at(-1)!, /press/);
+    assert.match(s.posts.out.at(-1)!, /peek scout` shows its screen, `@\*\*CC Spawner\*\* press scout <key>` sends it one key/);
     assert.match((await s.run('rescan')).content, /already posted.*respond in the terminal/);
     for (const answer of ['answer scout 2', 'answer scout esc']) {
       assert.match((await s.run(answer)).content, /requires terminal input.*no keys sent/);
@@ -1466,7 +1469,7 @@ for (const version of ['2.1.323', '2.1.306']) {
     assert.equal(q.terminalWhy, 'cut');
     assert.equal(q.toolUseId, 'toolu_main0'); // the hint against reposting, as before
     assert.match(s.posts.out[0], /The top of this prompt is off the hand's screen[\s\S]*could not make it tall enough[\s\S]*will not pass on an answer to it[\s\S]*requires terminal input\. `@\*\*CC Spawner\*\* show scout` reads its screen again\./);
-    assert.doesNotMatch(s.posts.out[0], /answer scout|press|⏳/);
+    assert.doesNotMatch(s.posts.out[0], /answer scout|⏳/);
     await s.watcher.sweep();
     assert.deepEqual(s.tmux.resizes, [30]);
     assert.equal(s.posts.out.length, 1);
@@ -1766,7 +1769,7 @@ test('twins with no place in the queue (bypass mode) take no key until one call 
   assert.deepEqual(posted.questions[0].lookalikes, ['toolu_a', 'toolu_b']);
   assert.equal(posted.questions[0].terminalWhy, 'lookalike');
   assert.match(s.posts.out[0], /2 pending requests of this hand read exactly like this one, and nothing on its screen says which of them is asking\. An answer could reach another of them than the one you see, so I will not pass one on\. This permission prompt requires terminal input\. Once only one of them is left pending I can tell it, and post it to be answered\. `@\*\*CC Spawner\*\* show scout` reads its screen again\./);
-  assert.doesNotMatch(s.posts.out[0], /answer scout|toolu_|\bpress\b/);
+  assert.doesNotMatch(s.posts.out[0], /answer scout|toolu_/);
   // Through the ticks — its own or its twin's — it is that one post, and no
   // answer is passed on: not at once, not a tick later, not `esc`.
   for (const tick of ['tick0', 'tick1', 'tick2']) {
@@ -1883,7 +1886,7 @@ for (const version of ['2.1.323', '2.1.306']) {
     const q = s.e.pendingQuestion!.questions[0];
     assert.deepEqual([q.entry, q.toolUseId, q.terminalWhy, q.expiry?.clock, q.expiry?.at], ['reader', undefined, 'unbound', 'about 2 minutes', undefined]);
     assert.match(s.posts.out[0], /No pending call of the hand identifies this request [^\n]*, and it is under Claude Code's countdown[\s\S]*so I will not pass on an answer\. This permission prompt requires terminal input\./);
-    assert.doesNotMatch(s.posts.out[0], /answer scout|\bpress\b/);
+    assert.doesNotMatch(s.posts.out[0], /answer scout/);
     // 8 s later the screen reads the same — its own, or the next request's.
     await s.watcher.sweep();
     assert.equal(s.posts.out.length, 1);
@@ -2645,4 +2648,263 @@ integrationTest('real tmux: with another session\'s like-reading prompt in the s
   } finally {
     await raw('kill-server').catch(() => undefined);
   }
+});
+
+const v355 = (name: string) => readFileSync(new URL(`./fixtures/claude-2.1.355/${name}.styled.txt`, import.meta.url), 'utf8');
+/** A terminal that goes from one 2.1.355 capture to the next as the live one did. */
+class Replay355 extends ScriptedTmux {
+  constructor(private at: string, private readonly steps: Record<string, string>) {
+    super();
+  }
+  to(at: string) {
+    this.at = at;
+  }
+  async capturePane() {
+    return v355(this.at);
+  }
+  async sendKeys(_n: string, ...k: string[]) {
+    for (const key of k) {
+      this.keys.push(key);
+      this.at = this.steps[`${this.at} ${key}`] ?? this.at;
+    }
+  }
+}
+const STEPS_355 = {
+  'question-1 1': 'question-1-digit', 'question-1-digit 1': 'question-2-pick', 'question-2-pick 3': 'question-2-pick2',
+  'question-2-pick2 Right': 'question-review', 'question-review Enter': 'question-submitted',
+};
+
+test('Claude 2.1.355: a two-part question goes from post to submitted answers', async () => {
+  const s = setup(new Replay355('question-1', STEPS_355));
+  await s.watcher.sweep();
+  assert.match(s.posts.out[0], /\*\*Which colour\?\*\*[\s\S]*part of a 2-question dialog — Colour, Sizes[\s\S]*> 1\. \*\*Red\*\* — Choose red\n> 2\. \*\*Green\*\*/);
+  assert.match((await s.run('answer scout Red')).content, /Answer sent[\s\S]*moved to its next question/);
+  await s.watcher.sweep();
+  assert.match(s.posts.out[1], /\*\*Which sizes\?\*\* \*\(pick any\)\*/);
+  assert.match(s.posts.out[1], /your own words only at its terminal/);
+  assert.match((await s.run('answer scout text: XL')).content, /only at its terminal/);
+  assert.match((await s.run('answer scout 1,3')).content, /Answer sent/);
+  assert.deepEqual(s.tmux.keys, ['1', '1', '3', 'Right', 'Enter']);
+});
+
+test('Claude 2.1.355: a review reached at the terminal is not submitted from here', async () => {
+  const tmux = new Replay355('question-1', STEPS_355);
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  await s.run('answer scout 1');
+  // The second part is answered at the terminal, before and after its post.
+  tmux.to('question-review');
+  await s.watcher.sweep();
+  assert.deepEqual(tmux.keys, ['1']);
+  assert.match(s.posts.out.at(-1)!, /answers wait to be submitted[\s\S]*Colour: {2}Red/);
+  const posted = s.posts.out.length;
+  await s.watcher.sweep();
+  assert.match((await s.run('rescan')).content, /already posted.*respond in the terminal/);
+  assert.match((await s.run('answer scout 1')).content, /No keys sent|no keys sent|submit it at the terminal/);
+  assert.equal(s.posts.out.length, posted);
+  assert.deepEqual(tmux.keys, ['1']);
+});
+
+/** The two parts of question-1 answered from here, up to the last look at the screen. */
+async function answered355(tmux: Replay355) {
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  await s.run('answer scout 1');
+  await s.watcher.sweep();
+  await s.run('answer scout 1,3');
+  return s;
+}
+/** What says that a review waits, and how to finish it. */
+const REVIEW_WAITS = /answers wait to be submitted[\s\S]*peek scout`[\s\S]*press scout enter`[\s\S]*press scout esc`/;
+
+test('Claude 2.1.355: a review left open by an answer from here is submitted at the next sweep', async () => {
+  const tmux = new Replay355('question-1', { ...STEPS_355, 'question-2-pick2 Right': 'question-2-pick2' });
+  const s = await answered355(tmux); // Right did not take while the answer looked
+  assert.deepEqual(tmux.keys, ['1', '1', '3', 'Right']);
+  tmux.to('question-review');
+  await s.watcher.sweep();
+  assert.deepEqual(tmux.keys, ['1', '1', '3', 'Right', 'Enter']);
+});
+
+test('Claude 2.1.355: a review with a part answered at the terminal is not submitted', async () => {
+  const tmux = new Replay355('question-1-digit', STEPS_355);
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  assert.match(s.posts.out[0], /Which sizes/);
+  assert.match((await s.run('answer scout 1,3')).content, /review[\s\S]*not submitted/);
+  assert.deepEqual(tmux.keys, ['1', '3', 'Right']);
+  await s.watcher.sweep();
+  assert.match(s.posts.out[1], REVIEW_WAITS);
+  await s.watcher.sweep();
+  await s.run('rescan');
+  await s.run('show scout');
+  assert.deepEqual(tmux.keys, ['1', '3', 'Right']);
+});
+
+test('Claude 2.1.355: a review that shows another answer than the one given is not submitted', async () => {
+  for (const [from, to] of [
+    ['Red', 'Green'], ['Red', 'Re'], ['Red', 'Red…'], ['Red', 'Red '.concat('and more')], ['S, L', 'S, M, L'], ['S, L', 'S'], ['S, L', 'S,  L'], ['S, L', 'S,\n           L'],
+    ['Sizes: ', 'Size:  '], ['  Sizes:', '  Shape:   Round\n  Sizes:'],
+  ]) {
+    const tmux = new Replay355('question-1', STEPS_355);
+    const real = tmux.capturePane.bind(tmux);
+    tmux.capturePane = async () => {
+      const [head, review] = captureText(await real()).split(/(?<=Submit\n\n)(?= {2}Colour:)/);
+      if (!review) return real();
+      assert.ok(review.includes(from));
+      return head + review.replace(from, to);
+    };
+    const s = await answered355(tmux);
+    await s.watcher.sweep();
+    assert.deepEqual(tmux.keys, ['1', '1', '3', 'Right'], to);
+    assert.match(s.posts.out.at(-1)!, REVIEW_WAITS, to);
+  }
+});
+
+test('Claude 2.1.355: a review is submitted once — not by a sweep, a rescan, a restart or a second answer after that', async () => {
+  const once = ['1', '1', '3', 'Right', 'Enter'];
+  const tmux = new Replay355('question-1', { ...STEPS_355, 'question-review Enter': 'question-review' });
+  const s = await answered355(tmux);
+  assert.deepEqual(tmux.keys, once);
+  assert.doesNotMatch((await s.run('answer scout 1,3')).content, /Answer sent/);
+  await s.watcher.sweep();
+  await s.watcher.sweep();
+  assert.match(s.posts.out.at(-1)!, REVIEW_WAITS);
+  await s.run('rescan');
+  await s.run('answer scout 1');
+  assert.deepEqual(tmux.keys, once);
+  s.registry.save();
+  const again = setup(tmux, undefined, s);
+  await again.watcher.sweep();
+  await again.run('rescan');
+  await again.run('answer scout 1');
+  assert.deepEqual(tmux.keys, once);
+  // Back at the last part, answered from here once more: that is no second Enter.
+  tmux.to('question-2-pick2');
+  await s.watcher.sweep();
+  await s.run('answer scout 1,3');
+  await s.watcher.sweep();
+  assert.deepEqual(tmux.keys, [...once, 'Right']);
+});
+
+test('Claude 2.1.355: a restart leaves an open review to the terminal, also when its Enter was not recorded', async () => {
+  const tmux = new Replay355('question-1', { ...STEPS_355, 'question-2-pick2 Right': 'question-2-pick2' });
+  const s = await answered355(tmux);
+  s.registry.save();
+  tmux.to('question-review');
+  const again = setup(tmux, undefined, s);
+  await again.watcher.sweep();
+  assert.deepEqual(tmux.keys, ['1', '1', '3', 'Right']);
+  assert.match(s.posts.out.at(-1)!, REVIEW_WAITS);
+});
+
+test('Claude 2.1.355: answers to a dialog that was dismissed do not count for the next one that reads like it', async () => {
+  const tmux = new Replay355('question-1', STEPS_355);
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  await s.run('answer scout 1');
+  // Dismissed at the terminal, asked again, its first part answered there.
+  s.transcript(`${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_q', name: 'AskUserQuestion', input: {} }] } })}\n${callResult('toolu_q')}\n`);
+  await s.run('rescan');
+  await s.run('answer scout 1,3');
+  await s.watcher.sweep();
+  assert.deepEqual(tmux.keys, ['1', '1', '3', 'Right']);
+});
+
+const LONG_TEXT = 'Wed 1, but  only if the early train runs; the timetable is at https://example.org/timetables/2026/winter/weekdays/line-7/northbound/' +
+  'every-stop-between-the-harbour-and-the-hill?view=full and I will check it again on the evening before';
+const LONG_STEPS = {
+  'stub-question-long 3': 'stub-question-long-other', 'stub-question-long-typed Enter': 'stub-question-long-2', 'stub-question-long-2 1': 'stub-question-long-2-pick',
+  'stub-question-long-2-pick 2': 'stub-question-long-2-pick2', 'stub-question-long-2-pick2 Right': 'stub-question-long-review', 'stub-question-long-review Enter': 'stub-question-long-submitted',
+};
+class LongReplay extends Replay355 {
+  constructor(private readonly edit: (typed: string) => string = (t) => t) {
+    super('stub-question-long', LONG_STEPS);
+  }
+  async capturePane() {
+    const pane = await super.capturePane();
+    return pane.includes('ctrl+g to edit') ? this.edit(pane) : pane;
+  }
+  async sendText(n: string, t: string) {
+    await super.sendText(n, t);
+    this.to('stub-question-long-typed');
+  }
+}
+
+test('Claude 2.1.355: own words over several rows are submitted, and so is the review that shows them', async () => {
+  const tmux = new LongReplay();
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  assert.match((await s.run(`answer scout text: ${LONG_TEXT}`)).content, /Answer sent/);
+  await s.watcher.sweep();
+  assert.match((await s.run('answer scout 1,2')).content, /Answer sent/);
+  assert.deepEqual(tmux.text, [LONG_TEXT]);
+  assert.deepEqual(tmux.keys, ['3', 'Enter', '1', '2', 'Right', 'Enter']);
+});
+
+test('Claude 2.1.355: own words the field does not hold as given are not submitted, and the reply says how to finish', async () => {
+  for (const [what, edit] of [
+    ['a changed word', (t: string) => t.replace('early train', 'later train')],
+    ['a blank added inside a row', (t: string) => t.replace('early train', 'early  train')],
+    ['a blank taken out of a row', (t: string) => t.replace('but  only', 'but only')],
+    ['a blank added at the end', (t: string) => t.replace('evening before', 'evening before ')],
+    ['a row that ends early', (t: string) => t.replace('timetable is at\n       ', 'timetable\n       is at ')],
+  ] as const) {
+    const tmux = new LongReplay(edit);
+    const s = setup(tmux);
+    await s.watcher.sweep();
+    const reply = (await s.run(`answer scout text: ${LONG_TEXT}`)).content;
+    assert.deepEqual(tmux.keys, ['3'], what);
+    assert.match(reply, /Only part of the answer reached[\s\S]*Enter was not sent/, what);
+    assert.match(s.posts.out.at(-1)!, /peek scout`[\s\S]*press scout enter`/, what);
+  }
+});
+
+test('Claude 2.1.355: `Wed 1` is not `Wed1`', async () => {
+  for (const [shown, keys] of [['Wed 1', ['3', 'Enter']], ['Wed1', ['3']], ['Wed  1', ['3']], ['Wed 1 ', ['3']]] as const) {
+    const tmux = new Replay355('question-single', { 'question-single 3': 'question-single-other' });
+    const real = tmux.capturePane.bind(tmux);
+    tmux.capturePane = async () => (await real()).replace('Mon it', 'Monday').replace('Tue it', 'Tuesday').replace('Wed 1', shown);
+    tmux.sendText = async () => tmux.to('stub-question-typed');
+    const s = setup(tmux);
+    await s.watcher.sweep();
+    await s.run('answer scout text: Wed 1');
+    assert.deepEqual(tmux.keys, keys, shown);
+  }
+});
+
+test('a prompt under a countdown that takes no answer says how to answer it by key, and `press` does', async () => {
+  const s = setup();
+  s.tmux.panes.set(s.e.tmuxSession, v355('stub-held'));
+  await s.watcher.sweep();
+  assert.match(s.posts.out[0], /takes no `answer`[\s\S]*peek scout`[\s\S]*press scout <number>`[\s\S]*refuses this request by itself when the countdown ends/);
+  assert.match((await s.run('answer scout 1')).content, /no keys sent/);
+  assert.deepEqual(s.tmux.keys, []);
+  assert.match((await s.run('press scout 1')).content, /^Sent `1`/);
+  assert.deepEqual(s.tmux.keys, ['1']);
+  await s.watcher.sweep();
+  assert.match(s.posts.out.at(-1)!, /^ℹ️ .* is no longer on screen — \*\*keys 1\*\* sent from Zulip\.$/);
+});
+
+test('Claude 2.1.355: a question whose free-text row is in use takes no key until it is left', async () => {
+  const tmux = new Replay355('question-single', {});
+  const s = setup(tmux);
+  await s.watcher.sweep();
+  tmux.to('question-single-other');
+  const refused = (await s.run('answer scout 1')).content;
+  assert.match(refused, /No keys sent[\s\S]*takes no answer from here/);
+  assert.match(s.posts.out[1], /free-text row is in use at the terminal/);
+  assert.match((await s.run('answer scout 1')).content, /question requires terminal input — no keys sent/);
+  assert.deepEqual(tmux.keys, []);
+  tmux.to('question-single');
+  await s.watcher.sweep();
+  assert.match(s.posts.out[2], /answer scout <choice>/);
+});
+
+test('Claude 2.1.355: a prompt that says rows are hidden is read on a taller pane', async () => {
+  const tmux = new SizedTmux(24, (rows) => v355(rows < 60 ? 'stub-hidden-rows' : 'stub-hidden-rows-60'));
+  const s = setup(tmux, { rows: 60, maxRows: 200 });
+  await s.watcher.sweep();
+  assert.deepEqual(tmux.resizes, [60]);
+  assert.match(s.posts.out[0], /\*\*Bash command\*\*[\s\S]*scratch line 0\n[\s\S]*scratch line 29\n/);
 });

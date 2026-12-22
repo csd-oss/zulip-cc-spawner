@@ -1,0 +1,60 @@
+
+
+● Local scratch-only permission prompt probe
+  ⎿  $ cat <<'END'
+     scratch line 0
+     scratch line 1
+     scratch line 2
+     scratch line 3…
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Local scratch-only permission prompt probe
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ cat <<'END'
+ │ scratch line 0
+ │ scratch line 1
+ │ scratch line 2
+ │ scratch line 3
+ │ scratch line 4
+ │ scratch line 5
+ │ scratch line 6
+ │ scratch line 7
+ │ scratch line 8
+ │ scratch line 9
+ │ scratch line 10
+ │ scratch line 11
+ │ scratch line 12
+ │ scratch line 13
+ │ scratch line 14
+ │ scratch line 15
+ │ scratch line 16
+ │ scratch line 17
+ │ scratch line 18
+ │ scratch line 19
+ │ scratch line 20
+ │ scratch line 21
+ │ scratch line 22
+ │ scratch line 23
+ │ scratch line 24
+ │ scratch line 25
+ │ scratch line 26
+ │ scratch line 27
+ │ scratch line 28
+ │ scratch line 29
+ │ END
+ │ rm -rf "$(printf %s /tmp/scratch/nonexistent)"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Dangerous rm operation on statically-unresolvable target: command
+ │ substitution output
+ ⚠ Claude Code will automatically block this request in 1:55, to avoid holding
+ up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · esc to cancel

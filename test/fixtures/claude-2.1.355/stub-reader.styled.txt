@@ -1,0 +1,19 @@
+[Screen Reader Mode: on via env]
+Claude Code v2.1.355
+Opus 5.6 · API Usage Billing
+/tmp/scratch
+you: scenario:one
+tool: Bash (rm -rf "$(printf %s /tmp/scratch/nonexistent)")
+Waiting…
+Permission Required: Bash command
+> Local scratch-only permission prompt probe
+> rm -rf "$(printf %s /tmp/scratch/nonexistent)"
+> Dangerous rm operation on statically-unresolvable target: command substitution
+>  output
+⚠ Claude Code will automatically block this request in about 2 minutes, to avoid
+ holding up an unattended session
+Do you want to proceed?
+1. Yes
+2. No
+Select with numbers [1-2]. Then Enter to submit or Escape to cancel:
+tab to amend · esc to cancel

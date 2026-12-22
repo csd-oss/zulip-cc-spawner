@@ -1,0 +1,50 @@
+
+
+❯ scenario:heredoc
+
+  Did not run 1 call
+  ⎿  $ cat <<'END'
+     scratch line 0…
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ scenario:day
+
+● Answered Claude's questions:
+  ⎿  · Which day? → Wed 1
+
+● Done.
+
+✻ Churned for 0s · done 11:46 AM
+
+❯ scenario:day
+
+● Declined to answer Claude's questions:
+  ⎿  · Which day? (Mon / Tue)
+
+❯ scenario:multi1
+
+● Declined to answer Claude's questions:
+  ⎿  · Which sizes? (S / M / L)
+
+❯ scenario:two
+
+● Declined to answer Claude's questions:
+  ⎿  · Which colour? (Red / Green)
+     · Which sizes? (S / M / L)
+
+❯ scenario:two
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Sizes ✔   Submit
+
+  Which sizes?
+    1. [ ] S
+           S it
+    2. [ ] M
+           M it
+    3. [ ] L
+           L it
+  ❯ 4. [✔] XL
+       Next
+
+  ↑/↓ to navigate · enter to confirm · ctrl+g to edit in Vim · esc to cancel
