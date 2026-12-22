@@ -34,7 +34,7 @@ test('help overview: short, Markdown list, snapshot', () => {
     'I start and manage **hands**: AI agents (Claude, Codex or agy), each with its own Zulip bot, working in the topic where you start them.',
     'Mention me at the start of a message (or DM me) with a command:',
     '',
-    '- `spawn opus-5-5 name=scout` — start a hand that works in this topic',
+    '- `spawn opus-5-6 name=scout` — start a hand that works in this topic',
     '- `list` — show running hands',
     '- `peek scout` — see a hand\'s latest output (sent to you by DM)',
     '- `answer scout 2` — answer a hand\'s question or permission prompt',

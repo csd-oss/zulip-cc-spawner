@@ -194,6 +194,7 @@ export const MODEL_ALIASES: Readonly<Record<string, string>> = {
   'fable-5-2': 'claude-fable-5-2',
   'fable-5-1': 'claude-fable-5-1',
   'fable-5': 'claude-fable-5',
+  'opus-5-6': 'claude-opus-5-6',
   'opus-5-5': 'claude-opus-5-5',
   'opus-5': 'claude-opus-5',
   'opus-4-8': 'claude-opus-4-8',
@@ -354,12 +355,12 @@ export function buildSpawnCommand(model: string | undefined, friendly?: string, 
   if (friendly !== undefined && !/^(?:[A-Za-z0-9-]+|hand:[A-Za-z0-9%_.~-]+)$/i.test(friendly)) {
     return { kind: 'help', error: `bad name \`${friendly}\` — use 1-24 chars of [A-Za-z0-9-], or a listed hand target` };
   }
-  if (!model) return { kind: 'help', error: 'model is required — e.g. `spawn opus-5-5`, `spawn sonnet-5-5 name=scout`' };
+  if (!model) return { kind: 'help', error: 'model is required — e.g. `spawn opus-5-6`, `spawn sonnet-5-5 name=scout`' };
   if (!MODEL_RE.test(model)) return { kind: 'help', error: `bad model \`${model}\`` };
   if (isBareFamilyAlias(model)) {
     return {
       kind: 'help',
-      error: `bare \`${model}\` is refused — say which version: ${MODEL_CHOICES.map((c) => `\`${c}\``).join(', ')}, or a full id like \`claude-opus-5-5\``,
+      error: `bare \`${model}\` is refused — say which version: ${MODEL_CHOICES.map((c) => `\`${c}\``).join(', ')}, or a full id like \`claude-opus-5-6\``,
     };
   }
   const versionError = modelVersionError(model);

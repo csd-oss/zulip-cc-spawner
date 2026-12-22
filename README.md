@@ -14,8 +14,8 @@ control surface, identities, auth and hosting model are Zulip's.
 Mention the spawner at the **start** of a message in an allowed stream (or DM it):
 
 ```
-@**CC Spawner** spawn opus-5-5 [name=scout] [effort=high]   # home = this stream + topic
-@**CC Spawner** model scout [opus-5-5] [effort=medium]    # live switch; omit model to list
+@**CC Spawner** spawn opus-5-6 [name=scout] [effort=high]   # home = this stream + topic
+@**CC Spawner** model scout [opus-5-6] [effort=medium]    # live switch; omit model to list
 @**CC Spawner** rename scout Pathfinder                      # visible name only; follows creatorOnlyControls
 @**CC Spawner** models                                     # also: help models
 @**CC Spawner** list
@@ -205,7 +205,7 @@ topic where you issued the command, **not** the hand's home topic. Privacy
 trade-off: the screen becomes visible to everyone in that topic and may contain
 sensitive terminal output. In a DM, `here` replies in that DM instead.
 
-- **Models** are explicit versions (`opus-5-5`, `sonnet-5-5`, `fable-5-1`, `haiku-4-5`, … or a full
+- **Models** are explicit versions (`opus-5-6`, `sonnet-5-5`, `fable-5-1`, `haiku-4-5`, … or a full
   id). Bare `opus`/`sonnet` are refused so launches do not silently change meaning after a CLI upgrade. **Effort** (`low`…`max`, `ultracode`) is validated per model and kept across
   revivals; `effort=default` clears it.
 - **Names**: new hand `[cc-<model>/<effort>] <name>`, bot `cc-<name>-bot@…`, tmux `cc-<name>`
@@ -401,7 +401,7 @@ names/aliases reserved by another hand are refused. The new name and all old
 names resolve to that same hand for stop/peek/press/model and `spawn … name=…`
 (including revival/rehome); `list` shows the new name. Model/effort changes keep
 the custom friendly name. For example, after `rename scout Pathfinder`, either
-`spawn opus-5-5 name=Pathfinder` or `spawn opus-5-5 name=scout` revives it.
+`spawn opus-5-6 name=Pathfinder` or `spawn opus-5-6 name=scout` revives it.
 Rename checks every resulting name/alias, including the fixed suffix and tmux
 session, against other hands' reserved names; pre-existing overlaps can therefore
 prevent a rename. Spawn resolves exact/legacy/history identities before rename aliases.
@@ -693,7 +693,7 @@ agy encodes effort in its model ids: agy 1.5.21 lists
   `-<effort>`) → `gemini-4-<name>`. Further `gemini-<major>-<name>` families
   that a live session lists are learned at runtime (e.g. a future
   `argon-5`); Claude family names and `gpt` are never treated as agy names, so
-  `gpt-*` stays Codex and `opus-5-5`/`sonnet-5`/… stay Claude.
+  `gpt-*` stays Codex and `opus-5-6`/`sonnet-5`/… stay Claude.
 - **agy's `claude-*` ids** are reachable only through agy explicitly:
   `spawn opus-5-5 engine=agy effort=high` (or `spawn claude-opus-5-5-high
   engine=agy`) runs agy on `claude-opus-5-5-high`; without `engine=agy` those

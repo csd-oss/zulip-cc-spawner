@@ -43,14 +43,14 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     summary: 'start a hand that works in this topic',
     usage: 'spawn <model> [name=<name>] [effort=<level>] [engine=<engine>]',
     details: [
-      'Model: a model name such as `opus-5-5`, `gpt-6.2-sol` or `neon-4` — see `help engines`.',
+      'Model: a model name such as `opus-5-6`, `gpt-6.2-sol` or `neon-4` — see `help engines`.',
       'Name: 1–24 letters, digits or `-`. Without one you get a random name.',
       'Effort: how hard it thinks; kept when the hand comes back. `effort=default` clears it.',
       'Engine: `claude`, `codex` or `agy`. Normally the model name picks it. A Claude id that names an agy or Codex model (`claude-neon-4`) is refused; `engine=claude` launches it anyway.',
       'Spawn from a stream topic, not a DM: that topic becomes the hand\'s home.',
       'A stopped hand\'s name (or its target from `list stopped`) brings it back here, with its conversation if that is still saved. You may give a new model of the same engine.',
     ],
-    examples: ['spawn opus-5-5 name=scout', 'spawn gpt-6.2-sol name=fixer effort=high', 'spawn neon-4 name=atlas effort=low'],
+    examples: ['spawn opus-5-6 name=scout', 'spawn gpt-6.2-sol name=fixer effort=high', 'spawn neon-4 name=atlas effort=low'],
   },
   {
     name: 'list', top: true,
