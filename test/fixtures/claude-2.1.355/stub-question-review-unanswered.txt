@@ -1,0 +1,46 @@
+
+
+● Agent "probe" finished · 5s
+
+● Done.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ scenario:heredoc
+
+  Did not run 1 call
+  ⎿  $ cat <<'END'
+     scratch line 0…
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ scenario:day
+
+● Answered Claude's questions:
+  ⎿  · Which day? → Wed 1
+
+● Done.
+
+✻ Churned for 0s · done 11:46 AM
+
+❯ scenario:day
+
+● Declined to answer Claude's questions:
+  ⎿  · Which day? (Mon / Tue)
+
+❯ scenario:multi1
+
+● Declined to answer Claude's questions:
+  ⎿  · Which sizes? (S / M / L)
+
+❯ scenario:two
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour   Sizes   Submit
+
+  Colour:  Not answered
+  Sizes:   Not answered
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

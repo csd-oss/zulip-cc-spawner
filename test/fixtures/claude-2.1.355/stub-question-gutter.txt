@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /tmp/scratch
+
+
+❯ scenario:want
+
+● Answered Claude's questions:
+  ⎿  · Do you want to proceed? → Yes
+
+● Done.
+
+✻ Worked for 0s · done 11:47 AM
+
+❯ scenario:list
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Pick
+
+  │ Pick one of:
+  │   1. alpha
+  │   2. beta
+  │ ──────────
+  │ Which?
+  ❯ 1. 1. first
+       1. first it
+    2. 2. second
+       2. second it
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

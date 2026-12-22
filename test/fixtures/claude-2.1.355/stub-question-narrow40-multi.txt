@@ -1,0 +1,45 @@
+
+           Claude Code v2.1.355
+ ▐▛███▛█   Opus 5.6
+▝▜██████▀  API Usage Billing
+ ▝▝   ▝▝   /tmp/scratch
+
+
+❯ scenario:want
+
+● Answered Claude's questions:
+  ⎿  · Do you want to proceed? → Yes
+
+● Done.
+
+✻ Worked for 0s · done 11:47 AM
+
+❯ scenario:list
+
+● Declined to answer Claude's questions:
+  ⎿  · Pick one of:   1. alpha   2. beta
+     ────────── Which? (1. first / 2.
+     second)
+
+❯ scenario:three
+
+
+
+
+
+
+
+
+────────────────────────────────────────
+  Ask  Door colour ✔   Sizes   Go on
+   Submit
+
+  Which sizes?
+  ❯ 1. [ ] S
+           S it
+    2. [ ] M
+           M it
+    3. [ ] Type something else
+       Next
+
+  space to toggle · esc to cancel

@@ -1,0 +1,24 @@
+ │ scratch line 21
+ │ scratch line 22
+ │ scratch line 23
+ │ scratch line 24
+ │ scratch line 25
+ │ scratch line 26
+ │ scratch line 27
+ │ scratch line 28
+ │ scratch line 29
+ │ END
+ │ rm -rf "$(printf %s /tmp/scratch/nonexistent)"
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ │ Dangerous rm operation on statically-unresolvable target: command
+ │ substitution output
+ ⚠ Claude Code will automatically block this request in 1:56, to avoid holding
+ up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 27 more lines
+ tab to amend · esc to cancel

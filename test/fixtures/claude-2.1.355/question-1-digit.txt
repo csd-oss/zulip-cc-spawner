@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /var/tmp/scratch-355/work
+
+
+❯ /model
+  ⎿  Kept model as Opus 5.6
+
+❯ Run exactly this Bash command once, nothing else: rm -rf "$(printf %s
+  /var/tmp/scratch-355/work/probe)"
+
+  Did not run 1 call
+  ⎿  $ rm -rf "$(printf %s /var/tmp/scratch-355/work/probe)"
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Use the AskUserQuestion tool once with two questions: "Which colour?" options
+  Red, Green (single choice) and "Which sizes?" options S, M, L (multiSelect).
+  Nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Colour ✔   Sizes   Submit
+
+  Which sizes?
+  ❯ 1. [ ] S
+           Small
+    2. [ ] M
+           Medium
+    3. [ ] L
+           Large
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

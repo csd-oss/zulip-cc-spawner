@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /tmp/scratch
+
+
+❯ scenario:long
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Day   Sizes   Submit
+
+  Which day?
+    1. Mon
+       Mon it
+    2. Tue
+       Tue it
+  ❯ 3. Wed 1, but  only if the early train runs; the timetable is at
+       https://example.org/timetables/2026/winter/weekdays/line-7/northbound/
+       every-stop-between-the-harbour-and-the-hill?view=full and I will check
+       it again on the evening before
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

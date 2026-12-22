@@ -131,7 +131,7 @@ export const COMMAND_HELP: readonly CommandHelp[] = [
     usage: 'press <name> <keys…>',
     details: [
       'Keys: digits, `enter`, `esc`, `tab`, `up`, `down`, `ctrl-c`, or text. Up to 20.',
-      'For questions and prompts, use `answer` instead.',
+      'For questions and prompts, use `answer`; `press` is for one whose post says it takes no answer.',
       'Not for agy hands (they have no terminal).',
     ],
     examples: ['press scout 1 enter', 'press scout esc'],

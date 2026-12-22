@@ -1,0 +1,8 @@
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Day
+
+  Which day?
+  ❯ 1. Mon
+       Mon it
+  +2 more options
+  ↑/↓ to navigate · enter to select · esc to cancel

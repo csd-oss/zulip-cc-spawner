@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.355
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /tmp/scratch
+
+
+❯ scenario:one
+
+  Did not run 1 call
+  ⎿  $ rm -rf "$(printf %s /tmp/scratch/nonexistent)"
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ scenario:sub
+
+● Agent(probe)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● Done.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "probe" finished · 5s
+
+● Done.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ scenario:heredoc
+
+  Did not run 1 call
+  ⎿  $ cat <<'END'
+     scratch line 0…
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ scenario:day
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Day
+
+  Which day?
+    1. Mon
+       Mon it
+    2. Tue
+       Tue it
+  ❯ 3. Wed 1
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

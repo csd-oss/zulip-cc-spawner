@@ -1,0 +1,50 @@
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:heredoc[39m
+
+[49m  [38;5;248mDid not run [1m1[0m[38;5;248m call
+  ⎿  $ cat <<'END'[39m
+     [38;5;248mscratch line 0…
+  ⎿  Interrupted · What should Claude do instead?[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:day[39m
+
+[38;5;248m[49m●[39m Answered Claude's questions:
+[38;5;248m  ⎿  · Which day? → Wed 1[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mChurned for 0s · done 11:46 AM[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:day[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which day? (Mon / Tue)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:multi1[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which sizes? (S / M / L)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:two[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Which colour? (Red / Green)[39m
+     [38;5;248m· Which sizes? (S / M / L)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:two[39m
+[49m
+────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m  Colour ✔  [1;7m Sizes ✔ [0m  Submit
+
+  Which sizes?
+    [38;5;248m1.[39m [ ] S
+           [38;5;248mS it[39m
+    [38;5;248m2.[39m [ ] M
+           [38;5;248mM it[39m
+    [38;5;248m3.[39m [ ] L
+           [38;5;248mL it[39m
+  [38;5;153m❯[39m [38;5;248m4. [38;5;114m[✔] [39mXL[7m [0m
+       [1mNext[0m
+
+  [38;5;248m↑/↓ to navigate · enter to confirm · ctrl+g to edit in Vim · esc to cancel[39m

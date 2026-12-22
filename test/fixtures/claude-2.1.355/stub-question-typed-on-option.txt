@@ -1,0 +1,50 @@
+
+           Claude Code v2.1.355
+           Sonnet 4.5 · API Usage Billing
+ ▐▛███▛█   /tmp/scratch
+
+⚠ Claude Sonnet 4.5 retired November 30, 2026 · /model to switch
+
+❯ ask the day
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Proceed
+
+  Do you want to proceed?
+  ❯ 1. Yes
+       Approve
+    2. No
+       Deny
+    3. No, cancel this
+
+  ↑/↓ to navigate · enter to select · esc to cancel

@@ -1,0 +1,50 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.355[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mOpus 5.6 · API Usage Billing[39m
+[38;5;248m [38;5;174m▝▝   ▝▝   [38;5;248m/var/tmp/scratch-355/work[39m
+
+
+[38;5;248m[48;5;236m❯[39m [38;5;231m/model[39m [49m
+  [38;5;248m⎿  [39mKept model as [38;5;153mOpus 5.6[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mRun exactly this Bash command once, nothing else: rm -rf "$(printf %s [39m
+  [38;5;231m/var/tmp/scratch-355/work/probe)"[39m
+
+[38;5;248m[49m●[39m Deleting the probe directory in the working folder
+  [38;5;248m⎿  $ rm -rf "$(printf %s /var/tmp/scratch-355/work/probe)"[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[38;5;153m────────────────────────────────────────────────────────────────────────────────
+ [1mBash command[0m
+ [38;5;248mDelete the probe directory in the working folder[39m
+
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ [39mrm -rf "$(printf %s /var/tmp/scratch-355/work/probe)"
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+[39m [2m│ [0mDangerous rm operation on statically-unresolvable target: command
+ [2m│ [0msubstitution output
+
+ Do you want to proceed?
+ [38;5;153m❯ [38;5;248m1. [38;5;153mYes, [2m[39mand tell Claude what to do next[0m
+   [38;5;248m2. [39mNo
+
+[2m [0m[38;5;248mctrl+x r to report unwanted prompt · esc to cancel[39m

@@ -1,0 +1,45 @@
+
+           [1mClaude Code[0m [38;5;248mv2.1.355[39m
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [38;5;248mOpus 5.6[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mAPI Usage Billing[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248m/tmp/scratch[39m
+
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:want[39m
+
+[38;5;248m[49m●[39m Answered Claude's questions:
+[38;5;248m  ⎿  · Do you want to proceed? → Yes[39m
+
+[38;5;231m●[39m Done.
+
+[38;5;248m✻[39m [38;5;248mWorked for 0s · done 11:47 AM[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:list[39m
+
+[38;5;248m[49m●[39m Declined to answer Claude's questions:
+[38;5;248m  ⎿  · Pick one of:   1. alpha   2. beta
+[39m     [38;5;248m────────── Which? (1. first / 2. [39m
+     [38;5;248msecond)[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mscenario:three[39m
+
+
+
+
+
+
+
+
+[49m────────────────────────────────────────
+  [1mAsk[0m  Door colour ✔  [1;7m Sizes [0m  Go on
+   Submit
+
+  Which sizes?
+  [38;5;153m❯[39m [38;5;248m1.[39m [ ] [38;5;153mS[39m
+           [38;5;248mS it[39m
+    [38;5;248m2.[39m [ ] M
+           [38;5;248mM it[39m
+    [38;5;248m3. [39m[ ] [38;5;248mType something else[39m
+       [1mNext[0m
+
+  [38;5;248mspace to toggle · esc to cancel[39m
