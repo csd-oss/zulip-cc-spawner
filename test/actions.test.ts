@@ -242,6 +242,17 @@ setInterval(()=>{},1000);
   await run('stop cxtest');
 });
 
+test('spawn opus-5-6 launches claude-opus-5-6 with its effort', async () => {
+  const r = await run('spawn opus-5-6 name=newest effort=max');
+  assert.match(r.content, /Spawned @\*\*\[cc-opus-5-6\/max\] newest\*\* \(claude-opus-5-6, effort max/);
+  const e = registry.findAlive('newest')!;
+  assert.equal(e.model, 'claude-opus-5-6');
+  const { argv } = JSON.parse(readFileSync(join(dir, `run-${e.sessionId}.json`), 'utf8'));
+  assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-6');
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'max');
+  await run('stop newest');
+});
+
 test('models and help models return the capability listing through actions', async () => {
   const direct = await run('models');
   assert.equal(direct.content, modelsListing());

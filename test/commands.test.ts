@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelSlug, parseCommand, resolveModel, reviveCommand, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES } from '../src/commands.js';
+import { EFFORT_DEFAULT, EFFORT_LEVELS, modelSlug, parseCommand, resolveModel, reviveCommand, stripMentions, effortError, modelCapability, modelsListing, MODEL_ALIASES } from '../src/commands.js';
 import { enginesHelp, helpReply } from '../src/help.js';
 import { startsWithMention } from '../src/control.js';
 
@@ -91,6 +91,30 @@ test('effort is validated per model', () => {
   assert.match((parseCommand('spawn opus-4-6 effort=ultracode') as { error: string }).error, /not available/);
   assert.equal(parseCommand('spawn opus-5-5 effort=ultracode').kind, 'spawn');
   assert.equal(parseCommand('spawn opus-5-5 effort=default').kind, 'spawn');
+});
+
+test('opus-5-6 resolves, takes every Claude effort and is listed like opus-5-5', () => {
+  for (const spelling of ['opus-5-6', 'opus5.6', 'Opus-5.6', 'opus56', 'opus-56', 'claude-opus-5-6']) {
+    assert.deepEqual(parseCommand(`spawn ${spelling} name=scout`), {
+      kind: 'spawn', model: 'claude-opus-5-6', friendly: 'scout', effort: undefined,
+    }, spelling);
+  }
+  assert.equal((parseCommand('model scout opus-5-6') as { model?: string }).model, 'claude-opus-5-6');
+  assert.equal(modelSlug('claude-opus-5-6'), 'opus-5-6');
+
+  assert.equal(modelCapability('claude-opus-5-6'), modelCapability('claude-opus-5-5'));
+  assert.deepEqual(modelCapability('claude-opus-5-6').efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']);
+  for (const effort of [...EFFORT_LEVELS, EFFORT_DEFAULT]) {
+    assert.deepEqual(parseCommand(`spawn opus-5-6 effort=${effort}`), {
+      kind: 'spawn', model: 'claude-opus-5-6', friendly: undefined, effort,
+    }, effort);
+  }
+  assert.match((parseCommand('spawn opus-5-6 effort=persistent') as { error: string }).error, /not supported/);
+
+  assert.ok(modelsListing().split('\n').includes(
+    '* `opus-5-6` → `claude-opus-5-6` — claude: low, medium, high, xhigh, max, ultracode, default'));
+  assert.match(enginesHelp(), /Names: .*`opus-5-6`, `opus-5-5`/);
+  assert.match((parseCommand('spawn opus') as { error: string }).error, /`opus-5-6`, `opus-5-5`.*`claude-opus-5-6`$/);
 });
 
 test('fixed-arity commands reject trailing text', () => {

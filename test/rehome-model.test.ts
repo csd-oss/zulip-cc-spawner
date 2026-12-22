@@ -1318,6 +1318,13 @@ test('Claude spawn: an id naming an agy model is refused before any launch, with
   assert.equal(f.launches.length, 0); assert.equal(f.registry.all().length, 0); assert.deepEqual(f.renames, []);
 });
 
+test('Claude spawn: opus-5-6 launches as claude-opus-5-6', async () => {
+  const f = fixture();
+  assert.match((await f.run('spawn opus-5-6 name=fresh effort=ultracode')).content, /^Spawned .*cc-opus-5-6.*\(claude-opus-5-6, effort ultracode/);
+  assert.equal(f.launches[0].model, 'claude-opus-5-6');
+  assert.equal(f.launches[0].effort, 'ultracode');
+});
+
 test('Claude spawn and revive say the model is as requested and unverified', async () => {
   const f = fixture();
   const spawned = (await f.run('spawn opus-5-5 name=fresh effort=medium')).content;
