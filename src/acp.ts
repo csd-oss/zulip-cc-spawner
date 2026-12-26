@@ -22,10 +22,21 @@ export interface AcpChild {
 }
 
 export class AcpError extends Error {
-  constructor(readonly method: string, readonly code: number, message: string, readonly data?: unknown) {
-    super(`${method} failed (${code}): ${message}`);
+  constructor(
+    readonly method: string, readonly code: number, readonly reason: string, readonly data?: unknown,
+    /** The structured status/retry fields agy put on the error object itself
+     *  besides code/message/data (see ERROR_FIELDS), as sent. */
+    readonly fields: Record<string, unknown> = {},
+  ) {
+    super(`${method} failed (${code}): ${reason}`);
   }
 }
+
+/** Structured fields carried from a JSON-RPC error object besides
+ *  code/message/data: an HTTP-like status and a retry/reset delay. */
+export const ERROR_FIELDS = ['status', 'httpStatus', 'retryDelay', 'retryAfter', 'resetIn', 'resetsIn'] as const;
+const errorFields = (e: Record<string, unknown>) =>
+  Object.fromEntries(ERROR_FIELDS.filter((k) => e[k] !== undefined && e[k] !== null).map((k) => [k, e[k]]));
 
 /** The connection is gone: the child exited, or it was closed for broken I/O. */
 export class AcpClosedError extends Error {}
@@ -301,7 +312,7 @@ export class AcpConnection {
       p.reject(new AcpProtocolError(`${p.method}: invalid reply from agy (${hasResult ? 'both result and error' : 'neither result nor error'})`));
     } else if (hasError) {
       const e = msg.error;
-      if (isObject(e) && typeof e.code === 'number' && typeof e.message === 'string') p.reject(new AcpError(p.method, e.code, e.message, e.data));
+      if (isObject(e) && typeof e.code === 'number' && typeof e.message === 'string') p.reject(new AcpError(p.method, e.code, e.message, e.data, errorFields(e)));
       else p.reject(new AcpProtocolError(`${p.method}: invalid reply from agy (malformed error object)`));
     } else {
       p.resolve(msg.result);

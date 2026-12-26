@@ -22,7 +22,7 @@ import { AGY_EFFORTS, learnAgyModels, splitAgyModel } from './commands.js';
 import { validateAgyConfig, type SpawnerConfig } from './config.js';
 import { handPaths, renderBridgeConfig } from './handfiles.js';
 import { SudoHost, type AgentHost } from './host.js';
-import type { Notifier } from './notifier.js';
+import { announced, markAnnounced, type Notifier } from './notifier.js';
 import type { BotEntry, Registry } from './registry.js';
 
 export const AGY_FAILURE = 'Could not wake the Antigravity (agy) hand. Please retry or ask an operator to inspect it.';
@@ -171,8 +171,14 @@ const MAX_LINES = 500;
 /** One session/prompt in flight. `setbacks`: permissions refused and tool
  *  calls failed during it, for the notice when it ends without a post.
  *  `tools`: this turn's tool calls started and not yet completed/failed —
- *  while one runs, silence is not a hang (only `agyTurnMaxMs` applies). */
-interface Turn { startedAt: number; lastEventAt: number; setbacks: string[]; tools: Set<string> }
+ *  while one runs, silence is not a hang (only `agyTurnMaxMs` applies).
+ *  `output`: the model said or did something (a message, thought or tool
+ *  call). `error`: an error agy reported in an error update, unless the
+ *  model went on after it. */
+interface Turn {
+  startedAt: number; lastEventAt: number; setbacks: string[]; tools: Set<string>;
+  output: boolean; error?: TurnError;
+}
 
 /** The launch record (AGY_LAUNCH_SH): the process that will exec agy. */
 interface Launch { pid: number; pgid: number; sid: number; start: string }
@@ -328,7 +334,7 @@ export class AgyRuntime {
     }
     void this.enqueue(h, () => this.turn(h, req.seed)).catch(async (err) => {
       log(`${key}: first turn failed: ${(err as Error).message}`);
-      if (h.stopping) return;
+      if (h.stopping || announced(err)) return;
       await this.d.notifier.postHome(h.entry, `⚠️ **${h.entry.personaName}** did not finish its first turn (${(err as Error).message}).`).catch(() => {});
     });
     return { sessionId: h.sessionId, modelId: h.modelId };
@@ -604,13 +610,14 @@ export class AgyRuntime {
     if (!conn?.alive) throw new Error('agy process is not running');
     this.flush(h);
     this.line(h, `> ${text.split('\n')[0].slice(0, 200)}`);
-    const turn: Turn = { startedAt: Date.now(), lastEventAt: Date.now(), setbacks: [], tools: new Set() };
+    const turn: Turn = { startedAt: Date.now(), lastEventAt: Date.now(), setbacks: [], tools: new Set(), output: false };
     h.turn = turn;
     const prompt = conn.request<{ stopReason?: string; usage?: unknown }>('session/prompt', {
       sessionId: h.sessionId, prompt: [{ type: 'text', text }],
     });
     const watchdog = this.watchdog(h, conn, turn);
-    let silent = false;
+    let report: TurnReport | undefined;
+    let rejected: AcpError | undefined;
     let abandoned = false;
     try {
       const result = await Promise.race([prompt, watchdog.abandoned]);
@@ -628,14 +635,32 @@ export class AgyRuntime {
       }
       if (result?.usage !== undefined) h.turnUsage = result.usage;
       this.flush(h);
-      this.line(h, `— turn ended (${result?.stopReason ?? 'unknown'})`);
-      silent = turn.setbacks.length > 0 && !watchdog.fired();
+      const inResult = resultError(result);
+      // Which error the turn ended on: an explicit one in the result, else
+      // the error update still current, else an error-like stopReason.
+      const failed = inResult.error ?? turn.error ?? inResult.stop;
+      this.line(h, `— turn ended (${failed ? `error: ${failed.line}` : oneLine(String(result?.stopReason ?? 'unknown'))})`);
+      // A turn the watchdog cancelled was announced already.
+      if (!watchdog.fired()) {
+        if (failed) report = { error: failed };
+        else if (turn.setbacks.length > 0) report = 'setback';
+        else if (!turn.output && result?.stopReason !== 'cancelled') report = 'empty';
+      }
     } catch (err) {
       this.flush(h);
       this.line(h, `— turn failed: ${(err as Error).message}`);
       // A turn the watchdog already cancelled (and announced) is not a second failure.
       if (watchdog.fired()) return;
-      throw err;
+      // A JSON-RPC error on session/prompt is the error this turn ended on:
+      // the user sees it (one notice, below). Whether prompt() resolves or
+      // rejects is decided by that error alone: a protocol error, or one
+      // with no structured HTTP-like status, still rejects — marked as
+      // announced, so the caller posts no second notice. An error update
+      // earlier in the turn does not change that. Any other error (the
+      // connection closed, …) rejects unannounced.
+      if (!(err instanceof AcpError) || err.method !== 'session/prompt') throw err;
+      report = { error: turnError(rpcErrorObject(err)) };
+      if (!turnEndingRpcError(err)) rejected = err;
     } finally {
       watchdog.stop();
       if (h.turn === turn) h.turn = undefined;
@@ -645,18 +670,26 @@ export class AgyRuntime {
     }
     // Still in the queue slot: the next turn starts only once this one's
     // post grace is over, so any post seen meanwhile is this turn's.
-    if (silent) await this.reportSilentTurn(h, turn);
+    const sent = report ? await this.reportTurn(h, turn, report) : false;
+    if (rejected) throw sent ? markAnnounced(rejected) : rejected;
   }
 
   /**
-   * A turn that ended after a refused permission or a failed tool call, with
-   * no Zulip post by the hand since it began, would otherwise leave its topic
-   * silent: one line there says what stopped it. The hand's own post may
-   * reach the spawner's event queue just after the turn ends, hence the grace;
-   * it is awaited in the turn's queue slot (ending early on the post), so no
-   * later turn — and no later turn's post — overlaps it.
+   * A turn that ended after a refused permission or a failed tool call, or
+   * with no output at all, with no Zulip post by the hand since it began,
+   * would otherwise leave its topic silent: one line there says what stopped
+   * it. A turn that ended on an error agy reported is always reported,
+   * posted or not — whatever the hand posted may be unfinished — and that
+   * error is named first, the turn's tool setbacks only after it. Resolves
+   * true only once the notifier confirms the notice was posted (a message
+   * id); a failed or unconfirmed post resolves false, so the caller's own
+   * fallback notice is not suppressed.
+   * The hand's own post may reach the spawner's event queue just after the
+   * turn ends, hence the grace; it is awaited in the turn's queue slot
+   * (ending early on the post), so no later turn — and no later turn's post
+   * — overlaps it.
    */
-  private async reportSilentTurn(h: Hand, turn: Turn): Promise<void> {
+  private async reportTurn(h: Hand, turn: Turn, report: TurnReport): Promise<boolean> {
     const posted = () => h.lastPostAt !== undefined && h.lastPostAt >= turn.startedAt;
     if (!posted()) {
       await new Promise<void>((resolve) => {
@@ -666,12 +699,26 @@ export class AgyRuntime {
       });
       h.onPost = undefined;
     }
-    if (h.stopping || this.hands.get(h.key) !== h || posted()) return;
-    const last = turn.setbacks.at(-1)!;
+    if (h.stopping || this.hands.get(h.key) !== h) return false;
+    const last = turn.setbacks.at(-1);
     const more = turn.setbacks.length > 1 ? ` (+${turn.setbacks.length - 1} more — see \`peek\`)` : '';
-    const notice = silentTurnNotice(h.entry.personaName, last, more);
-    this.line(h, `— no post this turn; notice sent: ${last}`);
-    void this.d.notifier.postHome(h.entry, notice).catch((err) => log(`${h.key}: silent-turn notice failed: ${(err as Error).message}`));
+    let notice: string;
+    if (typeof report === 'object') {
+      const earlier = last ? `${last}${more}` : undefined;
+      notice = errorTurnNotice(h.entry.personaName, report.error, posted(), earlier);
+      this.line(h, `— turn ended on an error: ${report.error.line}; notice sent`);
+    } else {
+      if (posted()) return false;
+      const why = report === 'empty' ? EMPTY_TURN : last!;
+      notice = silentTurnNotice(h.entry.personaName, why, report === 'empty' ? '' : more);
+      this.line(h, `— no post this turn; notice sent: ${why}`);
+    }
+    const id = await this.d.notifier.postHome(h.entry, notice).catch((err) => {
+      log(`${h.key}: turn notice failed: ${(err as Error).message}`);
+      return undefined;
+    });
+    if (id === undefined) log(`${h.key}: turn notice not confirmed posted`);
+    return id !== undefined;
   }
 
   /**
@@ -745,8 +792,29 @@ export class AgyRuntime {
         const parts = (h.partial + content.text).split('\n');
         h.partial = parts.pop() ?? '';
         for (const p of parts) this.line(h, p);
+        // The model went on after an error update: it was not stopped by it.
+        if (turn && content.text.trim()) { turn.output = true; turn.error = undefined; }
+      } else if (isPlainObject(content)) {
+        // An image, resource or other non-text block is output too.
+        this.flush(h);
+        const type = typeof content.type === 'string' && /^[a-z_]{1,20}$/.test(content.type) ? content.type : 'non-text';
+        this.line(h, `[${type} block]`);
+        if (turn) { turn.output = true; turn.error = undefined; }
       }
+    } else if (kind === 'agent_thought_chunk') {
+      if (turn) turn.output = true;
+      // The model went on thinking after an error update: it was not
+      // stopped by it. An empty chunk is not the model going on.
+      const content = update.content as { type?: string; text?: string } | undefined;
+      if (turn && content?.type === 'text' && typeof content.text === 'string' && content.text.trim()) turn.error = undefined;
+    } else if (typeof kind === 'string' && /error/i.test(kind)) {
+      // Not an ACP update kind; if agy sends one, it is the turn failing.
+      this.flush(h);
+      const failed = turnError(update.error ?? update);
+      this.line(h, `— agy error update: ${failed.line}`);
+      if (turn) turn.error = failed;
     } else if (kind === 'tool_call') {
+      if (turn) { turn.output = true; turn.error = undefined; }
       this.flush(h);
       const id = String(update.toolCallId ?? '');
       const title = String(update.title ?? update.kind ?? 'tool');
@@ -1179,6 +1247,145 @@ const toolName = (title: string) => {
 /** The home-topic line for a turn that ended silently after a setback. */
 export const silentTurnNotice = (personaName: string, setback: string, more = '') =>
   `⚠️ **${personaName}** (agy) turn ended: ${setback}${more}. It posted nothing this turn — mention it to continue.`;
+
+/** Why a turn's end is reported in the hand's home topic. */
+type TurnReport = 'setback' | 'empty' | { error: TurnError };
+
+const EMPTY_TURN = 'agy reported no output from the model (possibly a provider error such as a used-up quota — see `peek`)';
+
+/**
+ * An error a turn ended on, as the spawner saw it: `line` is its code(s) and
+ * message as one line. `quota` only from a structured status — never from
+ * text: the JSON-RPC error's own code 429, or `status`/`code`/`httpStatus`
+ * of the error object or of its `data.error` being 429 or
+ * `RESOURCE_EXHAUSTED`. `reset` only from a structured retry/reset field.
+ */
+export interface TurnError { line: string; quota: boolean; reset?: string }
+
+/** JSON-RPC's own errors (parse error, invalid request, method not found,
+ *  invalid params): the request was refused, no model call failed. */
+const JSONRPC_PROTOCOL_CODES = new Set([-32700, -32600, -32601, -32602]);
+
+const STATUS_FIELDS = ['code', 'status', 'httpStatus'] as const;
+const RESET_FIELDS = ['retryDelay', 'retryAfter', 'resetIn', 'resetsIn'] as const;
+
+/** A structured status as compared: a number, or a three-digit string as
+ *  that number (`"429"` is 429); any other value as given. */
+const statusValue = (v: unknown) => (typeof v === 'string' && /^\s*\d{3}\s*$/.test(v) ? Number(v) : v);
+/** The structured statuses of an error object: `code`/`status`/`httpStatus`
+ *  of the object itself and of its `data.error`. */
+const statusesOf = (err: unknown) =>
+  [err, nested(err)].flatMap((o) => (isPlainObject(o) ? STATUS_FIELDS.map((k) => statusValue(o[k])) : []));
+const isQuotaStatus = (v: unknown) => v === 429 || v === 'RESOURCE_EXHAUSTED';
+const isFailureStatus = (v: unknown) => (typeof v === 'number' && v >= 400 && v <= 599) || v === 'RESOURCE_EXHAUSTED';
+
+/** A status/code value as given (a number or a short string). */
+const scalar = (v: unknown) => (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.trim() && v.length <= 60) ? String(v).trim() : undefined;
+const nested = (v: unknown) => (isPlainObject(v) && isPlainObject(v.data) && isPlainObject(v.data.error) ? v.data.error : undefined);
+
+/** `<codes>: <message>` of one error object (or the string itself). */
+function errorPart(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (!isPlainObject(v)) return '';
+  const codes = [...new Set(STATUS_FIELDS.map((k) => scalar(v[k])).filter(Boolean))].join(' ');
+  const message = typeof v.message === 'string' ? v.message : '';
+  return codes && message ? `${codes}: ${message}` : codes || message;
+}
+
+/** Seconds as `4h27m` (seconds only when that is all there is). */
+function span(sec: number): string {
+  const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
+  const out = `${d ? `${d}d` : ''}${h ? `${h}h` : ''}${m ? `${m}m` : ''}`;
+  return out || `${Math.max(0, Math.round(sec))}s`;
+}
+
+/** A structured reset/retry delay: a number of seconds, `"7500s"` (Google's
+ *  RetryInfo), or a short duration string shown as given. */
+function resetOf(objs: unknown[]): string | undefined {
+  const all = objs.flatMap((o) => (isPlainObject(o) ? [o, ...(Array.isArray(o.details) ? o.details.slice(0, 8) : [])] : []));
+  for (const o of all) {
+    if (!isPlainObject(o)) continue;
+    for (const k of RESET_FIELDS) {
+      const v = o[k];
+      if (typeof v === 'number' && v >= 0 && Number.isFinite(v)) return span(v);
+      if (typeof v === 'string') {
+        const sec = v.match(/^\s*(\d{1,7}(?:\.\d+)?)s?\s*$/);
+        if (sec) return span(Number(sec[1]));
+        if (/^[\w .:+-]{1,40}$/.test(v)) return v.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The error a turn ended on, from what agy sent: an error object (a JSON-RPC
+ * error's `{ code, message, data }`, an `error` in the prompt result or an
+ * error update) or plain text. Its line leads with `data.error` (or `data`)
+ * when that carries a message — the provider's own error — then the error
+ * itself. Nothing in it is read as text to classify it.
+ */
+export function turnError(err: unknown): TurnError {
+  const inner = nested(err) ?? (isPlainObject(err) && isPlainObject(err.data) && typeof err.data.message === 'string' ? err.data : undefined);
+  const outer = errorPart(err);
+  const first = inner ? errorPart(inner) : '';
+  const line = oneLine(first && outer ? `${first} (${outer})` : first || outer || 'unknown error');
+  const quota = statusesOf(err).some(isQuotaStatus);
+  const reset = quota ? resetOf([err, isPlainObject(err) ? err.data : undefined, nested(err)]) : undefined;
+  return { line, quota, ...(reset ? { reset } : {}) };
+}
+
+/** A JSON-RPC error's object as agy sent it: code, message, the structured
+ *  status/retry fields on it, data. */
+const rpcErrorObject = (err: AcpError) => ({ ...err.fields, code: err.code, message: err.reason, ...(err.data !== undefined ? { data: err.data } : {}) });
+
+/** Whether a failed session/prompt is the turn ending on an error agy reports
+ *  (the promise resolves) rather than a failure to run it (it rejects, as
+ *  before): not a JSON-RPC protocol error, and a structured HTTP-like status
+ *  on it — the same statuses turnError reads (`code`/`status`/`httpStatus`
+ *  of the error and of its `data.error`), 400–599 or `RESOURCE_EXHAUSTED`.
+ *  Nothing earlier in the turn decides it. */
+function turnEndingRpcError(err: AcpError): boolean {
+  if (JSONRPC_PROTOCOL_CODES.has(err.code)) return false;
+  return statusesOf(rpcErrorObject(err)).some(isFailureStatus);
+}
+
+/** First non-empty line, whitespace collapsed, at most `max` characters. */
+export function oneLine(text: string, max = 300): string {
+  const line = (text.split('\n').find((l) => l.trim()) ?? '').replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** ACP's stop reasons; agy ending a turn on anything else error-like is an error. */
+const ACP_STOP_REASONS = new Set(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']);
+
+/** What a prompt result says about the turn failing: `error`, an explicit
+ *  error object (top level or in `_meta`); `stop`, an error-like stopReason
+ *  outside ACP's set — only a fallback, as it names no error. Only those
+ *  parts are read — never usage or other metadata. */
+function resultError(result: unknown): { error?: TurnError; stop?: TurnError } {
+  if (!isPlainObject(result)) return {};
+  const meta = isPlainObject(result._meta) ? result._meta : {};
+  const error = [result.error, meta.error].find((e) => e !== undefined && e !== null);
+  const stop = typeof result.stopReason === 'string' ? result.stopReason : '';
+  return {
+    ...(error !== undefined ? { error: turnError(error) } : {}),
+    ...(stop !== '' && !ACP_STOP_REASONS.has(stop) && /error|fail|exhaust/i.test(stop) ? { stop: turnError(`stopReason ${stop}`) } : {}),
+  };
+}
+
+/** The error as quoted in a notice (no backticks inside). */
+const quoted = (line: string) => `\`${line.replace(/`/g, "'")}\``;
+
+/** The home-topic line for a turn that ended on an error: that error first,
+ *  tool setbacks after, whether the hand posted last. */
+export function errorTurnNotice(personaName: string, e: TurnError, posted: boolean, earlier?: string): string {
+  const quota = e.quota ? ` Quota or rate limit reached${e.reset ? `, resets in ~${e.reset}` : ''}.` : '';
+  const next = `mention it to continue${e.quota ? ' once the quota has reset' : ''}.`;
+  return `⚠️ **${personaName}** (agy) turn ended on an error: ${quoted(e.line)}.${quota}` +
+    (earlier ? ` Earlier in the turn: ${earlier}.` : '') +
+    (posted ? ` Its last post may be unfinished — ${next}` : ` It posted nothing this turn — ${next}`);
+}
 
 /**
  * `peek`'s usage figures as `key value` pairs (nested keys dotted), cut only

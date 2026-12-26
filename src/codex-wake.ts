@@ -1,6 +1,6 @@
 import type { BotEntry, Registry } from './registry.js';
 import type { ZulipMessage } from './zulip.js';
-import type { Notifier } from './notifier.js';
+import { announced, type Notifier } from './notifier.js';
 import { QUEUE_FAILURE } from './codex.js';
 
 /** Engines whose hands are woken by the spawner (no MCPL push channel). */
@@ -104,7 +104,8 @@ export class CodexWake {
       await this.delay();
     }).catch(async (err) => {
       console.error(this.tag, err);
-      await this.notice(e);
+      // Already reported in the topic (with its error) by the runtime.
+      if (!announced(err)) await this.notice(e);
       await this.delay();
     }).finally(() => {
       this.pending.set(e, (this.pending.get(e) ?? 1) - 1);
