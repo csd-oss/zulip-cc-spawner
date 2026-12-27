@@ -123,6 +123,7 @@ export class LiveModelSwitcher {
   async run(session: string, engine: 'claude' | 'codex', model?: string, effort?: string): Promise<SwitchResult> {
     let opened = false;
     let applied = false;
+    let typed = false;
     try {
       const before = await this.tmux.capturePane(session);
       if (parseModelMenu(before, engine) || parseDialogPane(before).kind !== 'none') {
@@ -138,6 +139,9 @@ export class LiveModelSwitcher {
       }
       opened = true;
       await this.tmux.sendText(session, engine === 'claude' && model ? `/model ${model}` : '/model');
+      typed = true;
+      // Codex takes an Enter close behind typed text for a line break of a paste.
+      await this.pause(300);
       await this.tmux.sendKeys(session, 'Enter');
       const freshClaude = (p: string) => !!model && this.claudeConfirmed(p, model) && this.confirmations(p, 'claude', model) > this.confirmations(before, 'claude', model);
       let pane = await this.wait(session, p => !!parseModelMenu(p, engine) || (engine === 'claude' && freshClaude(p)), 'model menu opening');
@@ -145,6 +149,7 @@ export class LiveModelSwitcher {
         applied = true;
         return { kind: 'switched', model };
       }
+      typed = false;
       let menu = parseModelMenu(pane, engine)!;
       if (engine === 'claude' && menu.kind === 'models') menu = await this.claudeModels(session, menu);
       if (!model) return { kind: 'menu', menu };
@@ -203,6 +208,10 @@ export class LiveModelSwitcher {
           if (!parseModelMenu(await this.tmux.capturePane(session), engine)) break;
           if (i === 2) throw new Error('could not dismiss the model menu; inspect with `peek` or `press <hand> esc`');
           await this.tmux.sendKeys(session, 'Escape');
+        }
+        // A `/model` left in the box would stand before the next message.
+        if (typed && engine === 'codex' && /^›\s*\/model\s*$/m.test(await this.tmux.capturePane(session))) {
+          await this.tmux.sendKeys(session, 'BSpace', 'C-u');
         }
       }
     }
