@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
 import { canonicalHandTarget, handIdentityName, isHandTarget } from './names.js';
 import { botEmailPrefix } from './provision.js';
 import type { PendingQuestion } from './question.js';
+import type { TurnRecord } from './turn-record.js';
 
 /**
  * provisioning: written BEFORE any side effect (bot, files, tmux) so a crash or
@@ -100,6 +101,8 @@ export interface BotEntry {
   /** Turns that ended on a model error up to this time in the session log were
    *  told of in the home topic, or came before the watch did. */
   turnErrorsSeen?: string;
+  /** How its turns ended. Kept over a revival. */
+  turns?: TurnRecord;
   /** A dialog the session is blocked on (posted to the home topic). */
   pendingQuestion?: PendingQuestion;
   /** Snapshot only: no TUI is left open while waiting for a Zulip answer. */

@@ -22,8 +22,8 @@ export interface AcpChild {
 }
 
 export class AcpError extends Error {
-  constructor(readonly method: string, readonly code: number, message: string, readonly data?: unknown) {
-    super(`${method} failed (${code}): ${message}`);
+  constructor(readonly method: string, readonly code: number, readonly said: string, readonly data?: unknown) {
+    super(`${method} failed (${code}): ${said}`);
   }
 }
 

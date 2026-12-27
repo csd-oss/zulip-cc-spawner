@@ -21,7 +21,9 @@
 // STUBBORN (from then on ignores SIGTERM and stdin EOF: only SIGKILL ends
 // it), ORPHAN (never answers, ignores cancel; as it is being terminated it
 // still reports a pending tool call, its failure and a permission request),
-// BIGONCANCEL (answers a cancel with an over-long line).
+// BIGONCANCEL (answers a cancel with an over-long line), FAILS<code> (the
+// prompt is answered with that JSON-RPC error), INTERNAL (with one that says
+// what happened in `data` only), REFUSED (stopReason refusal).
 // Every `spawn` entry lists the pids of earlier acp children (and their
 // BACKGROUND processes) still alive at that moment.
 import { spawn } from 'node:child_process';
@@ -86,7 +88,7 @@ function ask(method, params) {
 async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
-  const fail = (code, message) => send({ id, error: { code, message } });
+  const fail = (code, message, data) => send({ id, error: { code, message, data } });
   switch (method) {
     case 'initialize':
       return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, list: {} } }, authMethods: [] });
@@ -131,6 +133,10 @@ async function handle(msg) {
         log({ ev: 'background', child: bg.pid });
       }
       if (text.includes('LEAVEPENDING')) update(sid, { sessionUpdate: 'tool_call', toolCallId: 'left', title: 'Never finished', status: 'pending' });
+      const failing = text.match(/FAILS(-\d+)/);
+      if (failing) return fail(Number(failing[1]), 'Resource exhausted. Try again later (see https://x.y)');
+      if (text.includes('INTERNAL')) return fail(-32603, 'Internal error', { details: 'You have used up your quota. See https://x.y' });
+      if (text.includes('REFUSED')) return reply({ stopReason: 'refusal' });
       if (text.includes('DIE')) { log({ ev: 'die' }); process.exit(3); }
       if (text.includes('PERMISSION') && skipPermissions) {
         log({ ev: 'permission-skipped' });

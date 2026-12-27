@@ -47,6 +47,8 @@ are omitted; ambiguous short names get a copyable command target in parentheses.
 (username or user id; unknown for old records), home topic and last activity when
 recorded. A failed liveness check is reported per hand (tmux or process check);
 other verified stopped hands remain listed. `list` still shows only running hands.
+A running hand whose last turn ended on a model error is marked with when and why (`⚠️ model error 2 h ago: …`)
+until the model answers it again.
 
 To revive or rehome, use `spawn <model> name=<listed-target>` in the desired home.
 This retains the bot, workdir and available conversation rather than creating a
@@ -240,7 +242,7 @@ sensitive terminal output. In a DM, `here` replies in that DM instead.
   known. Nothing is cancelled and no key is sent: it may be stuck, or running something long. See
   [Hands that show no progress](#hands-that-show-no-progress).
 - **A turn ended by a model error** (usage limit, refusal, overload, login …): one notice in the hand's home
-  topic with the provider's reason and what to do next. See [Turns that end on an error](#turns-that-end-on-an-error).
+  topic with the provider's reason and what to do next; it mentions who wrote to the hand. See [Turns that end on an error](#turns-that-end-on-an-error).
 - **`interrupt <hand>`** (same access rule as `press`) ends the turn a hand is working on; the hand and its
   conversation stay, and it takes up mentions again. With no turn running, or with a question or
   permission prompt open, it sends nothing and says so.
@@ -340,7 +342,7 @@ Commands Codex had started go on (`/stop` is not sent: it would end every backgr
 
 ## Turns that end on an error
 
-When a model error ends a turn of a Claude or Codex hand, its home topic gets a notice, e.g.
+When a model error ends a turn of a hand, its home topic gets a notice, e.g.
 ``⚠️ **scout** stopped on a model error: `This request has been flagged for possible cybersecurity risk`. The same request will likely be refused again, mention it with a different one.``
 It is found with the same look at the log as above, so within `watchIntervalMs`, and is posted with `stallNoticeMs` `0` too.
 
@@ -348,6 +350,7 @@ It is found with the same look at the log as above, so within `watchIntervalMs`,
 | --- | --- | --- |
 | Codex | the rollout's `task_complete` carries an `error` | 0.177.3 |
 | Claude | the transcript has an assistant line with `isApiErrorMessage` and the turn does not go on after it | 2.1.355 |
+| agy | the spawner's `session/prompt` is answered with a JSON-RPC error, but for the codes of a malformed request or unknown session, or with the stop reason `refusal` | not seen, from the protocol |
 
 - The reason is the provider's (or the CLI's) own text
   **up to the first thing that is not a plain word**; `…` marks the cut. Plain are English words of ASCII letters, `/login`, numbers of
@@ -364,15 +367,57 @@ It is found with the same look at the log as above, so within `watchIntervalMs`,
 - A notice posted more than a minute after the error (the spawner or Zulip was down) says when the turn ended, in each reader's time zone.
 - What to do next depends on structured fields only. A **limit** is named with its reset time where the log has one
   (Claude: `quotaLimits.resetsAt`; Codex: the used-up window in `rate_limits`), and it says so when Claude Code is set to
-  go on by itself then, when the limit has reset since, or when no reset time is known. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
+  go on by itself then (it writes that once, so it is taken to hold for later errors of the same limit, the one with that reset time, until it works again),
+  when the limit has reset since, or when no reset time is known. A **refusal** (Codex `invalid_prompt` and codes ending in `_policy` or `_policy_violation`, Claude `stop_reason` `refusal`)
   says that a repeat will likely be refused too. For anything else: mention the hand to continue. A mention reaches a
   Codex hand after an error; only Esc holds its queue back.
+  agy has no such fields: there the words `quota` or `usage limit`, or that it is not logged in, choose the advice.
 - A **menu** the CLI left on the screen (Codex: `Chat paused as a precaution`; Claude: what to do about a long usage limit)
   is named with its options, cut in the same way, each with the `press` command that picks it.
 - There is one notice per failed turn. The time of the last one is kept in the registry, so a restart, a rename or a revival does
   not repeat it; what failed before the spawner first looked at a hand is not told of. Of what failed while the spawner was
-  down, only the hand's last turn is. If another turn has begun by then, the notice says so and that it is for people. A notice that could not be posted is tried again at the next look.
-- Requests that were retried with success, interrupted turns and stopped hands get none. The notice mentions nobody and wakes no hand.
+  down, only the hand's last turn is. If another turn has begun by then, as one does at once when a message was waiting, the notice says so,
+  with the reset time of a limit, and that it is for people. A notice that could not be posted is tried again at the next look.
+- Requests that were retried with success, interrupted turns and stopped hands get none.
+- agy: the notice is posted as the turn ends, once, and is not tried again. Its watchdog and its process ending have notices
+  of their own, which mention nobody. Where agy says only `Internal error`, the reason goes on with the text in the error's `data`,
+  cut in the same way.
+
+### Who is mentioned
+
+Agents mostly wake on a mention only, so the notice mentions everyone who addressed the hand and
+
+- wrote since its last turn that ended well, or
+- wrote within the last 12 hours, as a job may go on through several turns.
+
+It makes no difference whether a person, an agent or another hand wrote. If that leaves nobody, whoever spawned the hand (`spawnedBy`) is mentioned,
+unless the hand is at another turn by now. Never the hand itself, nor the spawner. Someone mentioned may have their answer already: a look too many
+costs less than hours of waiting.
+
+Who wrote and when is kept in the registry (`turns.wrote`, user id → time) while it counts, so a restart, a long log or a revival changes nothing.
+It can't know who wrote to a Claude or Codex hand before it kept this, or while the spawner was down, if more than 4 MiB of log came after.
+
+**A hand is woken by mentions in its home only**: a Claude hand by those in its home stream, a Codex or agy hand by those in its home topic. The notice is
+posted in the failed hand's home topic, so a hand that asked from elsewhere is not woken by it, just as it is not by an answer there. It has to look (`list`).
+
+The senders are read by user id:
+
+- Claude: from the connector's `<channel … author_id="9" tags="chat:mention">` in the transcript, for messages addressed to the hand, also
+  those that came during the turn. Not from ambient messages, nor from what a message quotes.
+- Codex: from the wake message in the rollout, `From user 9 (Ada) in #stream > topic:`. One queued by an older
+  version of the spawner has no id.
+- agy: the spawner knows whose message it sent.
+
+The notice then says what to do for whoever still needs an answer. Whoever would be mentioned for several turns that
+failed since the last look is mentioned in the notice about the last of them only.
+
+An answer in the topic may start a turn that fails again at once. So **a person or agent is mentioned at most twice an hour for one hand**, also
+when a turn in between ended well; the second mention says so, and when to mention the hand once more if there is still no answer:
+after the limit resets, or in an hour. An agent that can't come back by itself then is told to tell whoever gave it the job. Errors after that still have their notice, without the mention.
+This is kept in the registry (`turns.mentioned`), so a restart or a revival does not begin anew. The mention is by id alone (`@**|9**`),
+as a name that has changed since would mention nobody.
+
+What failed before the spawner first looked at a hand, or before a version that mentions, is not told of again; `list` shows it.
 
 ## Models and effort
 
@@ -382,6 +427,10 @@ names `neon-4`, `carbon-4`, `hydrogen-4` select agy (Antigravity, see
 [agy hands](#agy-hands-antigravity-over-acp)); other ids select Claude. Override
 with `engine=codex|claude|agy`. Codex hands are named `[cx-<model>] <name>`, agy
 hands `[ag-<model>/<effort>] <name>`.
+
+`models` begins with the models whose latest turns on this server, over all hands, ended on errors: how many since one last ended well, why, and when
+last. That is all it says: with another account or route the same model may work. An error with a reset time counts until then, any other for 24 h.
+It is worked out from the hands' registry records (`turns`), stopped hands included; `delete` takes a hand's turns out, the good ones too.
 
 A Claude-selected id is passed to Claude Code as given — new families,
 regional provider prefixes (`us-gov.anthropic.…`) and opaque inference-profile

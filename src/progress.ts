@@ -33,7 +33,8 @@ import { parseDialogPane } from './question.js';
 import type { BotEntry, Registry } from './registry.js';
 import type { Tmux } from './tmux.js';
 import type { TranscriptWatcher } from './transcript-watch.js';
-import { leftMenu, newFailureLog, readFailureLine, turnErrorNotice, type FailureLog, type TurnFailure } from './turn-error.js';
+import { leftMenu, newFailureLog, readFailureLine, turnErrorNotice, type FailureLog, type LoggedFailure, type TurnFailure } from './turn-error.js';
+import { newTurnRecord, noteEnd, noteMentions, noteWork, noteWrote, whoWaits, type Mention, type TurnRecord } from './turn-record.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [progress] ${msg}`);
 
@@ -419,6 +420,8 @@ export class ProgressWatch {
     agentsHome: string;
     /** config.stallNoticeMs; 0 = off. */
     stallMs: number;
+    /** The spawner's own Zulip user id. */
+    spawnerId?: () => number | undefined;
     now?: () => number;
   }) {
     this.began = this.now();
@@ -493,29 +496,57 @@ export class ProgressWatch {
    *  A hand's first look sets that time: what failed before is not told of. */
   private async tellFailures(entry: BotEntry, engine: LogEngine, t: Track): Promise<void> {
     if (this.stopped) return;
-    if (entry.turnErrorsSeen === undefined) {
-      this.d.registry.update(entry, { turnErrorsSeen: new Date(Math.max(Date.parse(entry.spawnedAt) || 0, this.began)).toISOString() });
+    if (entry.turnErrorsSeen === undefined || entry.turns === undefined) {
+      const first = Math.max(Date.parse(entry.spawnedAt) || 0, this.began);
+      this.d.registry.update(entry, { turnErrorsSeen: entry.turnErrorsSeen ?? new Date(first).toISOString(), turns: entry.turns ?? newTurnRecord(first) });
     }
     const { failures } = t.failed;
+    const latest = failures.at(-1);
     while (failures.length) {
       const failure = failures[0];
       const seen = entry.turnErrorsSeen!;
       // Of what failed while the spawner was away, only how it stands now.
       if (failure.at <= Date.parse(seen) || (failure.past && failure.at < this.began)) {
+        this.note(entry, this.withFailure(entry, entry.turns!, failure));
         failures.shift();
         continue;
       }
-      if (!failure.past && this.now() - failure.at < SETTLE_MS) return;
+      if (!latest!.past && this.now() - latest!.at < SETTLE_MS) return;
       const menu = failure.past ? undefined : await this.menuOf(entry);
       if (this.stopped || !this.d.registry.alive().includes(entry)) return;
       // Noted before it is posted: a spawner that ends in between does not repeat it.
-      this.d.registry.update(entry, { turnErrorsSeen: new Date(failure.at).toISOString() });
-      if (!(await this.postFailure(entry, engine, failure, menu))) {
-        if (!this.stopped) this.d.registry.update(entry, { turnErrorsSeen: seen });
+      const turns = this.withFailure(entry, entry.turns!, failure);
+      // Who counts for the last one of these too is told how things stand by that one.
+      const rest = failures.slice(1);
+      const later = rest.length ? this.waiting(entry, rest.reduce((r, f) => this.withFailure(entry, r, f), turns), latest!.past).map((m) => m.userId) : [];
+      const mentions = this.waiting(entry, turns, failure.past).filter((m) => !later.includes(m.userId));
+      this.d.registry.update(entry, { turnErrorsSeen: new Date(failure.at).toISOString(), turns: noteMentions(turns, mentions, this.now()) });
+      if (!(await this.postFailure(entry, engine, failure, menu, mentions))) {
+        if (!this.stopped) this.d.registry.update(entry, { turnErrorsSeen: seen, turns });
         return;
       }
       failures.shift();
     }
+    const { okAt, workedAt, wrote } = t.failed;
+    const turns = this.withSince(entry, entry.turns!, okAt, wrote);
+    this.note(entry, workedAt === undefined ? turns : noteWork(turns, workedAt));
+  }
+
+  private waiting(entry: BotEntry, turns: TurnRecord, past: boolean): Mention[] {
+    return whoWaits({ ...entry, turns }, past, this.d.spawnerId?.(), this.now());
+  }
+
+  /** `turns` with what the log says since: a turn that ended well, and who wrote. */
+  private withSince(entry: BotEntry, turns: TurnRecord, okAt: number | undefined, wrote: Map<number, number>): TurnRecord {
+    return noteWrote(okAt === undefined ? turns : noteEnd(turns, entry.model, okAt), wrote, this.now());
+  }
+
+  private withFailure(entry: BotEntry, turns: TurnRecord, failure: LoggedFailure): TurnRecord {
+    return noteEnd(this.withSince(entry, turns, failure.okBefore, failure.wrote), entry.model, failure.at, failure);
+  }
+
+  private note(entry: BotEntry, turns: TurnRecord): void {
+    if (turns !== entry.turns && !this.stopped) this.d.registry.update(entry, { turns });
   }
 
   private async menuOf(entry: BotEntry): Promise<ReturnType<typeof leftMenu>> {
@@ -527,8 +558,8 @@ export class ProgressWatch {
     }
   }
 
-  private async postFailure(entry: BotEntry, engine: LogEngine, failure: TurnFailure, menu: ReturnType<typeof leftMenu>): Promise<boolean> {
-    const content = turnErrorNotice({ name: shortName(entry), engine, hand: this.d.registry.commandTarget(entry), failure, menu, now: this.now() });
+  private async postFailure(entry: BotEntry, engine: LogEngine, failure: TurnFailure, menu: ReturnType<typeof leftMenu>, mentions: Mention[]): Promise<boolean> {
+    const content = turnErrorNotice({ name: shortName(entry), engine, hand: this.d.registry.commandTarget(entry), failure, menu, mentions, now: this.now() });
     log(`${entry.personaName}: ${content.replace(/\n+/g, ' ')}`);
     return (await this.d.notifier.postHome(entry, content)) !== undefined;
   }

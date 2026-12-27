@@ -162,6 +162,17 @@ test('Codex picks displayed model identity rather than a remembered ordinal', as
   assert.deepEqual(f.keys[1], ['9']);
 });
 
+test('Codex: Enter waits for /model to be taken, and a /model that stays in the box is cleared', async () => {
+  const f = scripted(['Ask Codex to do anything\n? for shortcuts', '› /model']);
+  const read = f.tmux.capturePane;
+  f.tmux.capturePane = async (s: string) => (f.text.length ? '› /model\n\n  gpt-6-sol low' : read(s));
+  const seen: string[] = [];
+  const switcher = new LiveModelSwitcher(f.tmux, async (ms?: number) => { seen.push(`pause ${ms} after ${f.text.length} text, ${f.keys.length} keys`); });
+  await assert.rejects(switcher.run('cx-scout', 'codex', 'gpt-6-sol'), /model menu opening timed out/);
+  assert.equal(seen[0], 'pause 300 after 1 text, 0 keys');
+  assert.deepEqual(f.keys, [['Enter'], ['Escape'], ['Escape'], ['BSpace', 'C-u']]);
+});
+
 test('stuck menu cleanup fails loudly rather than claiming to have closed it', async () => {
   const f = scripted(['Ask Codex to do anything', CODEX_MODELS]);
   let first = true;
