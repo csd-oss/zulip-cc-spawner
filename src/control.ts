@@ -86,6 +86,10 @@ export class ZulipControl {
     return this.me?.full_name ?? 'spawner';
   }
 
+  get userId(): number | undefined {
+    return this.me?.user_id;
+  }
+
   async start(): Promise<void> {
     const me = await this.client.me();
     if (!me.is_bot) log(`warning: the spawner runs as a HUMAN account (${me.email}) — it should be a bot`);

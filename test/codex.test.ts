@@ -121,7 +121,7 @@ test('wake checks hand flags/home, serializes, attributes and emits only fixed f
   wake.onMessage({ ...m, id: 2 });
   await wake.drain();
   assert.equal(texts.length, 2);
-  assert.match(texts[0], /From Tester in #test > topic:\n-hello/);
+  assert.match(texts[0], /From user 1 \(Tester\) in #test > topic:\n-hello/);
   assert.deepEqual(posts, [QUEUE_FAILURE]);
 });
 

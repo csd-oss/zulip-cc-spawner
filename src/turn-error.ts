@@ -12,6 +12,7 @@ import { inferEngine } from './codex.js';
 import { statusNote, zulipTime } from './notices.js';
 import { parseDialogPane } from './question.js';
 import type { BotEntry } from './registry.js';
+import type { Mention } from './turn-record.js';
 
 type LogEngine = 'claude' | 'codex';
 type Json = Record<string, unknown>;
@@ -25,6 +26,8 @@ export interface TurnFailure {
   refused: boolean;
   /** A usage limit was reached. */
   limit: boolean;
+  /** The login is missing or no longer good. */
+  login?: boolean;
   /** When that limit resets, if the log says so in a field of its own. */
   resetsAt?: number;
   /** Claude Code will go on by itself then. */
@@ -33,17 +36,34 @@ export interface TurnFailure {
   past: boolean;
 }
 
+/** …with what the log says between the failure before it and this one. */
+export interface LoggedFailure extends TurnFailure {
+  /** User id → when they last addressed the hand. */
+  wrote: Map<number, number>;
+  /** When a turn last ended well. */
+  okBefore?: number;
+}
+
 /** What the lines read so far say about turns that failed. */
 export interface FailureLog {
   /** In the order of the log; whoever tells of one takes it out. */
-  failures: TurnFailure[];
+  failures: LoggedFailure[];
   /** Claude: the prompt that the current turn answers. */
   promptId?: string;
   /** Codex: when the limit that the current turn has reached resets. */
   resetsAt?: number;
+  /** User id → when they last addressed the hand, since the last failure. */
+  wrote: Map<number, number>;
+  /** Claude: it said that it goes on by itself once the limit that resets then
+   *  has, and has not worked since. */
+  resumesAt?: number;
+  /** When a turn last ended well, since the last failure. */
+  okAt?: number;
+  /** When the model last answered. */
+  workedAt?: number;
 }
 
-export const newFailureLog = (): FailureLog => ({ failures: [] });
+export const newFailureLog = (): FailureLog => ({ failures: [], wrote: new Map() });
 
 const RESUMES_RE = /^Usage limit reached · set to continue automatically/;
 /** Codex's codes for a refused request: invalid_prompt, cyber_policy, bio_policy, misalignment_policy_violation. */
@@ -59,8 +79,57 @@ function newTurn(log: FailureLog): void {
   for (const failure of log.failures) failure.past = true;
 }
 
+function wroteAt(log: FailureLog, userIds: number[], at: number): void {
+  for (const id of userIds) log.wrote.set(id, at);
+}
+
+function addFailure(log: FailureLog, failure: Omit<TurnFailure, 'past'>): void {
+  log.failures.push({ ...failure, past: false, wrote: log.wrote, okBefore: log.okAt });
+  log.wrote = new Map();
+  log.okAt = undefined;
+}
+
+/** The turn went on after what looked like its end. */
+function dropFailure(log: FailureLog): void {
+  const { wrote, okBefore } = log.failures.pop()!;
+  log.wrote = new Map([...wrote, ...log.wrote]);
+  log.okAt = okBefore;
+}
+
+/** How a message is handed to a Codex hand (codex-wake.ts). The id comes before
+ *  all that people name themselves, so that no name can pass for one. */
+export const wakeText = (m: { name: string; userId: number; stream: string; topic: string; content: string }): string =>
+  `From user ${m.userId} (${m.name}) in #${m.stream} > ${m.topic}:\n${m.content}`;
+const WAKE_RE = /^From user (\d+) \(/;
+
+const CHANNEL_RE = /<channel(?:\s+[\w-]+="[^"]*")*\s*>|<\/channel>/g;
+
+/** The senders of the messages in a text the connector handed to a Claude hand
+ *  that were addressed to it. A message may quote another one: that is no
+ *  message, nor is a notice of the connector's own, whose ids are no numbers. */
+function channelSenders(text: string): number[] {
+  if (!/^\s*<channel\s/.test(text)) return [];
+  let depth = 0;
+  return [...text.matchAll(CHANNEL_RE)].flatMap(([tag]) => {
+    if (tag === '</channel>') {
+      depth = Math.max(0, depth - 1);
+      return [];
+    }
+    const id = tag.match(/\sauthor_id="(\d+)"/)?.[1];
+    return depth++ === 0 && id && /\stags="[^"]*\bchat:(?:mention|reply|dm|addressed)\b/.test(tag) ? [Number(id)] : [];
+  });
+}
+
+/** The texts of a message's content. */
+const textsOf = (content: unknown): string[] => (typeof content === 'string' ? [content]
+  : Array.isArray(content) ? content.flatMap((b) => (isObject(b) && typeof b.text === 'string' ? [b.text] : [])) : []);
+
 function codexLine(log: FailureLog, e: Json, at: number): void {
   const p = isObject(e.payload) ? e.payload : {};
+  if (e.type === 'response_item') {
+    if (p.type === 'message' && p.role === 'user') wroteAt(log, textsOf(p.content).flatMap((t) => t.match(WAKE_RE)?.[1] ?? []).map(Number), at);
+    else if (p.role === 'assistant' || p.type === 'reasoning' || String(p.type).endsWith('_call')) log.workedAt = at;
+  }
   if (e.type !== 'event_msg') return;
   if (p.type === 'task_started') {
     newTurn(log);
@@ -69,13 +138,15 @@ function codexLine(log: FailureLog, e: Json, at: number): void {
     const full = [p.rate_limits.primary, p.rate_limits.secondary]
       .flatMap((w) => (isObject(w) && Number(w.used_percent) >= 100 && typeof w.resets_at === 'number' ? [w.resets_at * 1000] : []));
     log.resetsAt = full.length ? Math.max(...full) : undefined;
+  } else if (p.type === 'task_complete' && !isObject(p.error)) {
+    log.okAt = at;
   } else if (p.type === 'task_complete' && isObject(p.error)) {
     const info = p.error.codex_error_info;
     const code = typeof info === 'string' ? info : isObject(info) ? Object.keys(info)[0] : undefined;
     const limit = code === 'usage_limit_exceeded';
-    log.failures.push({
+    addFailure(log, {
       at, reason: reasonLine(code, providerText(String(p.error.message ?? '')), limit && log.resetsAt !== undefined), refused: code !== undefined && REFUSED_RE.test(code),
-      limit, resetsAt: limit ? log.resetsAt : undefined, resumes: false, past: false,
+      limit, resetsAt: limit ? log.resetsAt : undefined, resumes: false,
     });
   }
 }
@@ -103,24 +174,36 @@ function claudeLine(log: FailureLog, e: Json, at: number): void {
       log.promptId = e.promptId;
       newTurn(log);
     }
+    wroteAt(log, textsOf(isObject(e.message) ? e.message.content : undefined).flatMap(channelSenders), at);
+  } else if (e.type === 'attachment') {
+    // A message that came during the turn.
+    if (isObject(e.attachment) && e.attachment.type === 'queued_command') wroteAt(log, textsOf(e.attachment.prompt).flatMap(channelSenders), at);
   } else if (e.type === 'system') {
-    if (current && e.subtype === 'informational' && RESUMES_RE.test(String(e.content))) current.resumes = true;
+    if (e.subtype === 'turn_duration' && !current) log.okAt = at;
+    if (current && e.subtype === 'informational' && RESUMES_RE.test(String(e.content))) {
+      current.resumes = true;
+      log.resumesAt = current.resetsAt;
+    }
   } else if (e.type === 'assistant') {
     const message = isObject(e.message) ? e.message : {};
     if (e.isApiErrorMessage !== true) {
       // The turn went on.
-      if (current && message.model !== '<synthetic>') log.failures.pop();
+      if (message.model === '<synthetic>') return;
+      log.workedAt = at;
+      log.resumesAt = undefined;
+      if (current) dropFailure(log);
       return;
     }
-    if (current) log.failures.pop();
+    if (current) dropFailure(log);
     const blocks = Array.isArray(message.content) ? message.content.filter(isObject) : [];
     const text = blocks.map((b) => (typeof b.text === 'string' ? b.text : '')).join('\n');
     const quota = isObject(e.quotaLimits) ? e.quotaLimits : {};
     const limit = e.apiError === 'usage_limit_reached';
     const resetsAt = limit && typeof quota.resetsAt === 'number' ? quota.resetsAt * 1000 : undefined;
-    log.failures.push({
+    addFailure(log, {
       at, reason: reasonLine(e.error, text, resetsAt !== undefined), refused: message.stop_reason === 'refusal',
-      limit, resetsAt, resumes: false, past: false,
+      // It says so once: a message that waited meets the same limit without a word of it.
+      limit, resetsAt, resumes: resetsAt !== undefined && resetsAt === log.resumesAt,
     });
   }
 }
@@ -154,7 +237,7 @@ function plain(text: string, max: number): string {
  *  Where it breaks off within the first one, or says nothing, the engine's code
  *  for the error leads. `resetKnown`: a limit whose reset time the notice gives;
  *  what is left out there is when to try again, so it goes without the `…`. */
-function reasonLine(code: unknown, text: string, resetKnown: boolean): string {
+export function reasonLine(code: unknown, text: string, resetKnown: boolean): string {
   const known = typeof code === 'string' && /^\w{1,64}$/.test(code) && code !== 'other' && code !== 'unknown' ? code : '';
   const said = plain(text, REASON_CHARS).replace(/^…$/, '');
   const cut = said.endsWith('…');
@@ -204,24 +287,55 @@ export function readOpenMenu(screen: string): OpenMenu | undefined {
 export const leftMenu = (entry: BotEntry, screen: string): OpenMenu | undefined =>
   ((entry.engine ?? inferEngine(entry.model)) === 'claude' && parseDialogPane(screen).kind !== 'none' ? undefined : readOpenMenu(screen));
 
-export function turnErrorNotice(n: { name: string; engine: LogEngine; hand: string; failure: TurnFailure; menu?: OpenMenu; now: number }): string {
-  const { failure: f, menu, engine } = n;
+export function turnErrorNotice(n: {
+  name: string; engine: LogEngine | 'agy'; hand: string; failure: TurnFailure; menu?: OpenMenu; mentions?: Mention[]; now: number;
+}): string {
+  const { failure: f, menu, engine, mentions = [] } = n;
+  const reset = f.resetsAt !== undefined && f.resetsAt <= n.now;
+  const goesOn = f.resumes && !reset && !f.past;
+  /** Nothing helps before a time to come. */
+  const later = (f.limit || f.login) && !reset && !goesOn;
+  // One more try right away is no use to whoever was told before, unless a limit is over since.
+  const again = (m: Mention) => m.again && !reset;
+  const calls = (first: string) => [
+    ...[false, true].flatMap((repeated) => {
+      // By id alone: a name must be the current one.
+      const who = mentions.filter((m) => again(m) === repeated).map((m) => `@**|${m.userId}**`);
+      return who.length ? [`${who.join(' ')}, ${repeated ? retryLater(f) : first}`] : [];
+    }),
+    ...(later || mentions.some(again) ? ["If you can't come back by yourself, tell whoever gave you the job."] : []),
+  ];
   const what = `⚠️ **${n.name}** stopped on a model error${n.now - f.at > LATE_MS ? ` at ${zulipTime(f.at)}` : ''}: \`${f.reason}\`.`;
-  if (f.past) return statusNote(n.name, `${what} It has started another turn since.`);
-  const out = [`${what} ${nextStep(f, n.now)}`];
+  if (f.past) {
+    const past = [what, 'It has started another turn since.', nextStep(f, n.now)].filter(Boolean).join(' ');
+    // A note for people would not be for an agent that is mentioned.
+    return mentions.length ? `${[past, ...calls(`if your message has no answer ${later ? 'by then' : 'yet'}, mention it again${f.refused ? ' with a different request' : ''}.`)].join('\n')}\n\n*${n.name} doesn't need to reply.*`
+      : statusNote(n.name, past);
+  }
+  const out = [[what, nextStep(f, n.now) || (mentions.length && mentions.every(again) ? '' : 'Mention it to continue.')].filter(Boolean).join(' ')];
   if (menu) {
     const codex = engine === 'codex';
     out.push(`A menu is open on its screen (“${menu.title}”). ${codex ? 'A mention closes it, or pick an option' : 'Pick an option first'}:`,
       ...menu.options.map((o, i) => `- \`press ${n.hand} ${i + 1}\`: ${o}${codex && OTHER_CHAT_RE.test(o) ? ' (mentions no longer reach it then)' : ''}`));
   }
+  if (mentions.length) {
+    out.push(...calls(goesOn ? 'there is nothing to do if you can wait until then.' : "if you still need an answer, don't just wait: it does not go on by itself."),
+      goesOn ? "- mention me with `spawn <model>`: start another hand if you can't wait" : `- mention me with \`model ${n.hand} <model>\`: try another model, the conversation is kept`);
+  }
   return out.join('\n');
 }
 
+/** For whoever an error was told to within the hour. */
+const retryLater = (f: TurnFailure): string =>
+  `it failed again. Don't retry now. ${f.resetsAt === undefined ? 'In an hour' : `After ${zulipTime(f.resetsAt)}`}, if you still have no answer, mention it once more${f.refused ? ' with a different request' : ''}. For up to an hour I won't mention you again, even for a new request.`;
+
+/** What helps with this error; nothing if it says too little. */
 function nextStep(f: TurnFailure, now: number): string {
   if (f.resetsAt !== undefined && f.resetsAt <= now) return 'The limit has reset, mention it to continue.';
   if (f.resetsAt !== undefined) return `The limit resets at ${zulipTime(f.resetsAt)}, ${f.resumes ? 'it continues by itself then' : 'mention it after that'}.`;
   if (f.resumes) return 'It continues by itself once the limit resets.';
   if (f.limit) return 'It is not known when the limit resets, mention it once it has.';
   if (f.refused) return 'The same request will likely be refused again, mention it with a different one.';
-  return 'Mention it to continue.';
+  if (f.login) return 'It has to be logged in again: tell an operator, and mention it once that is done.';
+  return '';
 }

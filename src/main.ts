@@ -84,9 +84,10 @@ async function main(): Promise<void> {
   );
   // Asked as the hand's own bot: covers every stream it posted in.
   const lastPost = (e: { botEmail: string }) => provisioner.lastPostOf(e.botEmail, (c) => new ZulipClient(c));
-  const agy = new AgyRuntime({ cfg: config, registry, notifier, host });
+  const agy = new AgyRuntime({ cfg: config, registry, notifier, host, spawnerId: () => control?.userId });
   const progress = new ProgressWatch({
     registry, host, tmux, notifier, watcher, agy, agentsHome: config.agentsHome, stallMs: config.stallNoticeMs ?? STALL_NOTICE_DEFAULT_MS,
+    spawnerId: () => control?.userId,
   });
   const reaper = new Reaper(registry, tmux, notifier, config, lastPost, (e, ms) => progress.worked(e, ms), agy);
   const codexWake = new CodexWake(registry, notifier,
@@ -95,7 +96,7 @@ async function main(): Promise<void> {
   // agy hands: same addressing predicate and queue bound; a wake is one ACP turn.
   const agyWake = new CodexWake(registry, notifier,
     (e, id) => provisioner.messageAsHand(e.botEmail, id, (c) => new ZulipClient(c)),
-    (e, text) => agy.prompt(e, text), undefined, undefined, 'agy', AGY_FAILURE);
+    (e, text, senderId) => agy.prompt(e, text, senderId), undefined, undefined, 'agy', AGY_FAILURE);
   const actions = new SpawnerActions({
     config,
     registry,

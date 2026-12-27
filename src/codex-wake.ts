@@ -2,6 +2,7 @@ import type { BotEntry, Registry } from './registry.js';
 import type { ZulipMessage } from './zulip.js';
 import type { Notifier } from './notifier.js';
 import { QUEUE_FAILURE } from './codex.js';
+import { wakeText } from './turn-error.js';
 
 /** Engines whose hands are woken by the spawner (no MCPL push channel). */
 export type WakeEngine = 'codex' | 'agy';
@@ -33,7 +34,7 @@ export class CodexWake {
   private notifying = new WeakSet<BotEntry>();
   constructor(private registry: Registry, private notifier: Notifier,
     private asHand: (e: BotEntry, id: number) => Promise<ZulipMessage | undefined>,
-    private queue: (e: BotEntry, text: string) => Promise<void>,
+    private queue: (e: BotEntry, text: string, senderId: number) => Promise<void>,
     private delay = () => new Promise<void>((r) => setTimeout(r, 1000)),
     private now = Date.now,
     /** Same predicate, queue and notices for agy hands (one instance per engine). */
@@ -100,7 +101,7 @@ export class CodexWake {
     const next = (this.tails.get(e) ?? Promise.resolve()).then(async () => {
       if (e.status !== 'alive') return;
       if (!e.sessionId) throw new Error(`missing ${this.engine === 'codex' ? 'Codex' : 'agy'} session id`);
-      await this.queue(e, `From ${own.sender_full_name} in #${e.streamName} > ${own.subject}:\n${own.content}`);
+      await this.queue(e, wakeText({ name: own.sender_full_name, userId: own.sender_id, stream: e.streamName, topic: own.subject, content: own.content }), own.sender_id);
       await this.delay();
     }).catch(async (err) => {
       console.error(this.tag, err);

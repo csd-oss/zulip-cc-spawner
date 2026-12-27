@@ -22,8 +22,11 @@ import { AGY_EFFORTS, learnAgyModels, splitAgyModel } from './commands.js';
 import { validateAgyConfig, type SpawnerConfig } from './config.js';
 import { handPaths, renderBridgeConfig } from './handfiles.js';
 import { SudoHost, type AgentHost } from './host.js';
+import { shortName } from './notices.js';
 import type { Notifier } from './notifier.js';
 import type { BotEntry, Registry } from './registry.js';
+import { reasonLine, turnErrorNotice } from './turn-error.js';
+import { newTurnRecord, noteEnd, noteMentions, noteWrote, whoWaits, type TurnRecord } from './turn-record.js';
 
 export const AGY_FAILURE = 'Could not wake the Antigravity (agy) hand. Please retry or ask an operator to inspect it.';
 export const isAgyModel = (model: string): boolean => /^gemini-/i.test(model);
@@ -166,6 +169,25 @@ export type AgySpawn = (cmd: string, args: string[]) => AgyChild;
 export const agySpawn: AgySpawn = (cmd, args) => nodeSpawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: true });
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} [agy] ${msg}`);
+/** JSON-RPC's and ACP's codes for a request that is wrong in itself: no error of the model. */
+const REQUEST_ERRORS = new Set([-32700, -32600, -32601, -32602, -32002]);
+
+interface AgyFailure { reason: string; refused: boolean; limit: boolean; login: boolean }
+
+/** An error that agy answered a prompt with. `Internal error` alone says nothing;
+ *  what went wrong is then in `data`. There is no field for a limit or a missing
+ *  login, so the words decide, and they pick no more than what the notice advises. */
+export function agyFailure({ said, data }: AcpError): AgyFailure {
+  const from = isPlainObject(data) && isPlainObject(data.error) ? data.error : data;
+  const detail = isPlainObject(from) ? from.details ?? from.detail ?? from.message : from;
+  const text = /^internal error\.?$/i.test(said.trim()) && typeof detail === 'string' && detail.trim() ? `Internal error: ${detail.trim()}` : said;
+  return {
+    reason: reasonLine(undefined, text, false), refused: false,
+    limit: /\bquota\b|\busage limit\b/i.test(text),
+    login: /\bnot (?:logged|signed) in\b|\b(?:please|must|to) (?:log|sign) ?in\b|\b(?:un|not )authenticated\b|\bauthentication required\b/i.test(text),
+  };
+}
+
 const MAX_LINES = 500;
 
 /** One session/prompt in flight. `setbacks`: permissions refused and tool
@@ -268,6 +290,8 @@ export interface AgyRuntimeDeps {
   postGraceMs?: number;
   /** Runs `kill` as the agents user (the spawner cannot signal agy itself). */
   host?: Pick<AgentHost, 'exec'>;
+  /** The spawner's own Zulip user id. */
+  spawnerId?: () => number | undefined;
   /** SIGKILL these pids / negative process groups; replaces the default
    *  (signal what the spawner may, then `kill` as the agents user). */
   forceKill?: (targets: number[]) => Promise<void>;
@@ -358,7 +382,7 @@ export class AgyRuntime {
   }
 
   /** One wake: queued behind earlier turns; resolves when this turn ends. */
-  prompt(entry: BotEntry, text: string): Promise<void> {
+  prompt(entry: BotEntry, text: string, senderId?: number): Promise<void> {
     const h = this.hands.get(entry.tmuxSession);
     if (!h) return Promise.reject(new Error(`no agy process is managed for ${entry.tmuxSession}`));
     return this.enqueue(h, async () => {
@@ -367,7 +391,7 @@ export class AgyRuntime {
       if (h.stopping) throw new Error('hand is stopping');
       if (!h.conn?.alive) await this.revive(h, 'its agy process was not running');
       if (!h.conn?.alive) throw new Error(h.entry.degraded ? `hand is degraded: ${h.entry.degraded}` : 'agy process is not running');
-      await this.turn(h, text);
+      await this.turn(h, text, senderId);
     });
   }
 
@@ -648,7 +672,7 @@ export class AgyRuntime {
     }
   }
 
-  private async turn(h: Hand, text: string): Promise<void> {
+  private async turn(h: Hand, text: string, senderId?: number): Promise<void> {
     const conn = h.conn;
     if (!conn?.alive) throw new Error('agy process is not running');
     this.flush(h);
@@ -667,6 +691,8 @@ export class AgyRuntime {
     turn.cancelling = watchdog.fired;
     let silent = false;
     let abandoned = false;
+    let failed: AgyFailure | undefined;
+    if (senderId !== undefined) this.note(h, noteWrote(this.turns(h), new Map([[senderId, this.nextTime(h)]]), Date.now()));
     try {
       const result = await Promise.race([prompt, watchdog.abandoned]);
       if (result === ABANDONED) {
@@ -685,12 +711,15 @@ export class AgyRuntime {
       this.flush(h);
       this.line(h, `— turn ended (${result?.stopReason ?? 'unknown'})`);
       silent = turn.setbacks.length > 0 && !watchdog.fired();
+      if (result?.stopReason === 'refusal') failed = { reason: 'refusal', refused: true, limit: false, login: false };
+      else if (result?.stopReason === 'end_turn' && !watchdog.fired()) this.note(h, noteEnd(this.turns(h), h.entry.model, this.nextTime(h)));
     } catch (err) {
       this.flush(h);
       this.line(h, `— turn failed: ${(err as Error).message}`);
       // A turn the watchdog already cancelled (and announced) is not a second failure.
       if (watchdog.fired()) return;
-      throw err;
+      if (!(err instanceof AcpError) || REQUEST_ERRORS.has(err.code)) throw err;
+      failed = agyFailure(err);
     } finally {
       watchdog.stop();
       if (h.turn === turn) h.turn = undefined;
@@ -699,9 +728,41 @@ export class AgyRuntime {
       if (abandoned) await this.degrade(h, h.refusal!);
       over(!abandoned);
     }
+    if (failed) return this.reportFailure(h, failed);
     // Still in the queue slot: the next turn starts only once this one's
     // post grace is over, so any post seen meanwhile is this turn's.
     if (silent) await this.reportSilentTurn(h, turn);
+  }
+
+  /** Now, but later than the end noted last: the record takes each time once (a
+   *  log may be read twice), and two turns can end within a millisecond. */
+  private nextTime(h: Hand): number {
+    return Math.max(Date.now(), Date.parse(h.entry.turns?.upTo ?? '') + 1 || 0);
+  }
+
+  private turns(h: Hand): TurnRecord {
+    return h.entry.turns ?? newTurnRecord(h.startedAt);
+  }
+
+  private note(h: Hand, turns: TurnRecord): void {
+    try {
+      this.d.registry.update(h.entry, { turns });
+    } catch (err) {
+      log(`${h.key}: could not write to its record of turns: ${(err as Error).message}`);
+    }
+  }
+
+  /** The turn ended on an error that agy answered with: the same notice, and
+   *  the same rule for whom it mentions, as for the other engines. */
+  private async reportFailure(h: Hand, what: AgyFailure): Promise<void> {
+    if (h.stopping || this.hands.get(h.key) !== h) return;
+    const now = this.nextTime(h);
+    const failure = { ...what, at: now, resumes: false, past: false };
+    const turns = noteEnd(this.turns(h), h.entry.model, now, failure);
+    const mentions = whoWaits({ ...h.entry, turns }, false, this.d.spawnerId?.(), now);
+    this.note(h, noteMentions(turns, mentions, now));
+    await this.d.notifier.postHome(h.entry, turnErrorNotice({ name: shortName(h.entry), engine: 'agy', hand: this.d.registry.commandTarget(h.entry), failure, mentions, now }))
+      .catch((err) => log(`${h.key}: turn error notice failed: ${(err as Error).message}`));
   }
 
   /**

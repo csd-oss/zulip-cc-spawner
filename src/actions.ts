@@ -1,3 +1,4 @@
+import { failingModels, listTurnError } from './turn-record.js';
 import { listActivity, listHome, listIdentity, listTable, listText } from './list-format.js';
 import { formatWorkdirSize, workdirSizes } from './workdir-size.js';
 import { PREPARE_HANDDIR_JS } from './directory-owner.js';
@@ -163,7 +164,7 @@ export class SpawnerActions {
       case 'keep':
         return { content: this.keep(inv, cmd.target, cmd.off) };
       case 'models':
-        return { content: modelsListing() };
+        return { content: [failingModels(this.d.registry.currentHands(), Date.now()), modelsListing()].filter(Boolean).join('\n\n') };
       case 'list':
         return { content: cmd.stopped ? await this.listStopped(cmd.bySize, cmd.creator === 'mine' ? inv.invoker.userId : cmd.creator) : this.list() };
       case 'delete':
@@ -360,6 +361,7 @@ export class SpawnerActions {
       sessionId,
       spawnedBy: prior?.spawnedBy,
       keepOpen: prior?.keepOpen,
+      turns: prior?.turns,
       spawnedAt: now,
       lastActivity: now,
       status: 'provisioning',
@@ -752,7 +754,7 @@ export class SpawnerActions {
     const now = Date.now();
     const rows = alive.map(e => [
       listIdentity(e, this.d.registry), listText(modelLabel(e)), listHome(e),
-      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : '') + (e.keepOpen ? KEPT_OPEN : '') + (e.degraded ? ' · ⚠️ degraded (agy session not restored)' : ''),
+      listActivity(e.lastActivity, now) + (e.pendingQuestion ? ' · ⏸ blocked on a dialog' : '') + (e.keepOpen ? KEPT_OPEN : '') + (e.degraded ? ' · ⚠️ degraded (agy session not restored)' : '') + listTurnError(e, now),
       listText(String(e.spawnedBy?.username || e.spawnedBy?.userId || 'unknown')),
     ]);
     return `${alive.length}/${this.d.config.maxSessions} hands:\n` + listTable(false, rows);

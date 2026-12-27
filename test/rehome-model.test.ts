@@ -99,7 +99,8 @@ function fixture(overrides: Partial<SpawnerConfig> = {}) {
 
 for (const user of [1, 9]) for (const model of ['sonnet-5-5', 'opus-5-5']) test(`user ${user} rehomes and resumes with ${model}, retaining creator, bot, paths, transcript`, async () => {
   const f = fixture();
-  const before = f.prior();
+  const turns = { since: '2026-01-01T00:00:00.000Z', models: {}, error: { at: '2026-01-02T00:00:00.000Z', reason: 'x' }, mentioned: { 9: ['2026-01-02T00:00:00.000Z'] } };
+  const before = f.prior({ turns });
   f.subscriptions.push([42, 'cc-hands']); // previous subscription must never be removed
   const result = await f.run(`spawn ${model} name=scout`, elsewhere, user);
   assert.match(result.content, /Revived/);
@@ -120,6 +121,7 @@ for (const user of [1, 9]) for (const model of ['sonnet-5-5', 'opus-5-5']) test(
   assert.equal(e.model, `claude-${model}`);
   const persisted = new Registry(join(f.dir, 'registry.json')); persisted.load();
   assert.equal(persisted.alive()[0].streamId, 8);
+  assert.deepEqual(persisted.alive()[0].turns, turns);
 });
 
 for (const where of [elsewhere, { ...home, topic: 'changed' }]) for (const model of ['sonnet-5-5', 'opus-5-5']) test(`noncreator cannot rehome/topic/remodel (${where.topic}, ${model})`, async () => {

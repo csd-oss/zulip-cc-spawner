@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { AcpClosedError, AcpConnection, AcpError, AcpProtocolError, methodNotFound } from '../src/acp.js';
 import { SpawnerActions } from '../src/actions.js';
 import { ProgressWatch } from '../src/progress.js';
-import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
+import { AGY_FAILURE, AGY_KILL_SH, AGY_LAUNCH_SH, AGY_TURN_IDLE_DEFAULT_MS, AgyRuntime, agyAcpArgs, agyFailure, agySpawn, type AgySpawn, agyArgv, agyMcpServers, isAgyModel, resolveAgyModel, silentTurnNotice, usageSummary } from '../src/agy.js';
 import { CodexWake, addressed } from '../src/codex-wake.js';
 import { codexArgs, inferEngine } from '../src/codex.js';
 import { effortError, learnAgyModels, modelCapability, modelsListing, parseCommand, resolveModel } from '../src/commands.js';
@@ -210,7 +210,7 @@ test('mention wake: agy wake prompts through the runtime; codex and agy wakes ig
   await Promise.all([codexWake.drain(), agyWake.drain()]);
   assert.deepEqual(codexQueued, []);
   const prompts = s.sent('session/prompt').map((p) => p.params.prompt[0].text);
-  assert.deepEqual(prompts, ['seed hello', 'From Tester in #cc-hands > T:\nplease look']);
+  assert.deepEqual(prompts, ['seed hello', 'From user 1 (Tester) in #cc-hands > T:\nplease look']);
   assert.deepEqual(s.posts, []);
   await rt.stop('ag-scout');
 });
@@ -591,7 +591,7 @@ function inproc(o: { rejectSet?: boolean; hangLoad?: boolean; hangVersion?: bool
   const entry = { tmuxSession: 'ag-probe', model: high, sessionId: 'saved', status: 'alive', streamName: 'test', personaName: 'probe' } as BotEntry;
   const cfg = { agyHome: '/fake/agy', projectDir: '/fake/work', handsDir: '/fake/hands', agentsHome: '/fake/agents', agyPermission: o.policy } as SpawnerConfig;
   const rt = new AgyRuntime({
-    cfg, registry: { update: Object.assign as never, commandTarget: () => 'probe' }, notifier: { postHome: async (_e, m) => { notices.push(m); return 1; } },
+    cfg, registry: { update: Object.assign as never, commandTarget: () => 'probe', isHand: () => false }, notifier: { postHome: async (_e, m) => { notices.push(m); return 1; } },
     setupTimeoutMs: 2000, stopTimeoutMs: 20, restartBudget: o.budget,
     spawn(_cmd, args) {
       if (args.at(-1) === '--version') {
@@ -1815,4 +1815,128 @@ test('a launch refused before agy (no record, exited on its own, nothing left) i
     /gave no launch record on fd 3 .*so agy was not started/);
   assert.equal(rt.has('ag-scout'), false);
   assert.equal(s.log().filter((l) => l.ev === 'spawn').length, 0, 'agy never ran');
+});
+
+test('a turn that agy answers with an error is told of like the other engines\', to who wrote; a wrong request is not', async () => {
+  const s = setup();
+  const rt = s.runtime({ spawnerId: () => 500 });
+  const said: ZulipMessage[] = [];
+  const wake = new CodexWake(s.registry, s.notifier, async (_e, id) => said.find((m) => m.id === id), (e, t, by) => rt.prompt(e, t, by), async () => {}, Date.now, 'agy', AGY_FAILURE);
+  const say = async (sender_id: number, content: string) => {
+    const m = { id: said.length + 1, type: 'stream', stream_id: 7, subject: 't', sender_id, sender_full_name: 'Ada', content, flags: ['mentioned'] } as ZulipMessage;
+    said.push(m);
+    wake.onMessage(m);
+    await wake.drain();
+  };
+  s.registry.update(s.entry, { spawnedBy: { userId: 1, username: 'Tester' } });
+  await start(s, rt, 'seed FAILS-32603');
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const notice = (who: string) => `⚠️ **scout** stopped on a model error: \`Resource exhausted…\`. Mention it to continue.${who}`;
+  const first = (...ids: number[]) => `\n${ids.map((id) => `@**|${id}**`).join(' ')}, if you still need an answer, don't just wait: it does not go on by itself.\n- mention me with \`model scout <model>\`: try another model, the conversation is kept`;
+  assert.deepEqual(s.posts.splice(0), [notice(first(1))], 'nobody asked: who spawned it');
+  await say(9, 'FAILS-32603');
+  await say(500, 'FAILS-32603');
+  assert.deepEqual(s.posts.splice(0).map((p) => p.match(/@\*\*\|\d+\*\*, .{9}/)?.[0]), ['@**|9**, if you st', '@**|9**, it failed'], 'a notice of the spawner\'s is nobody\'s message');
+  await say(9, 'FAILS-32603');
+  await say(9, 'FAILS-32603');
+  assert.deepEqual(s.posts.splice(0), [notice(''), notice('')], 'told twice already');
+  const hourLater = () => s.registry.update(s.entry, { turns: { ...s.entry.turns!, mentioned: undefined } });
+  hourLater();
+  // The bot of another hand displaces nobody.
+  s.registry.add({ ...s.entry, botUserId: 43, suffix: 'helper', tmuxSession: 'ag-helper', status: 'reaped' });
+  await say(9, 'all is well');
+  await say(43, 'FAILS-32603');
+  assert.deepEqual(s.posts.splice(0).map((p) => p.match(/@.*\*\*/)?.[0]), ['@**|9** @**|43**']);
+  await say(9, 'all is well');
+  for (let i = 0; i < 5; i++) await say(9, 'FAILS-32603');
+  assert.equal(s.entry.turns!.models[s.entry.model].errors!.length, 5, 'each counts, however fast they follow each other');
+  assert.ok(s.entry.turns!.error);
+  await say(9, 'all is well');
+  assert.equal(s.entry.turns!.error, undefined);
+  assert.deepEqual(Object.keys(s.entry.turns!.models[s.entry.model]), ['okAt']);
+  s.posts.length = 0;
+  hourLater();
+  await say(9, 'REFUSED');
+  assert.equal(s.posts[0], `⚠️ **scout** stopped on a model error: \`refusal\`. The same request will likely be refused again, mention it with a different one.${first(9, 43)}`);
+  await say(9, 'INTERNAL');
+  assert.match(s.posts[1], /model error: `Internal error: You have used up your quota…`\. It is not known when the limit resets, mention it once it has\.\n/);
+  await say(9, 'FAILS-32602');
+  assert.equal(s.posts[2], AGY_FAILURE);
+  await rt.stop('ag-scout');
+});
+
+/** An agy hand spawned by 1. `mentioned`: whom the notices of a turn mention that this sender started. */
+async function agyAsked(t: { mock: { timers: { enable(o: object): void; setTime(ms: number): void } } }) {
+  let now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const s = setup();
+  s.registry.update(s.entry, { spawnedBy: { userId: 1, username: 'Tester' } });
+  let rt = s.runtime();
+  await start(s, rt);
+  await rt.idle('ag-scout');
+  s.registry.update(s.entry, { sessionId: 'sess-1' });
+  const entry = () => s.registry.alive()[0];
+  return {
+    entry, stop: () => rt.stop('ag-scout'),
+    hand: (id: number) => s.registry.add({ ...entry(), botUserId: id, suffix: `h${id}`, tmuxSession: `ag-h${id}`, status: 'reaped' }),
+    later: (hours: number) => t.mock.timers.setTime(now += hours * 3600_000),
+    restart: async () => {
+      await rt.shutdown();
+      s.registry.load();
+      rt = s.runtime();
+      await rt.resume(entry());
+    },
+    mentioned: async (sender: number, text: string) => {
+      s.posts.length = 0;
+      await rt.prompt(entry(), text, sender);
+      return s.posts.flatMap((p) => [...p.matchAll(/@\*\*\|(\d+)\*\*/g)].map((m) => Number(m[1])));
+    },
+  };
+}
+
+test('agy: who had an answer more than 12 hours ago is left out; who has had none is not', async (t) => {
+  const h = await agyAsked(t);
+  await h.mentioned(9, 'all is well');
+  h.later(11);
+  assert.deepEqual(await h.mentioned(43, 'FAILS-32603'), [9, 43]);
+  h.later(61);
+  assert.deepEqual(await h.mentioned(44, 'FAILS-32603'), [43, 44]);
+  assert.deepEqual(Object.keys(h.entry().turns!.wrote!), ['43', '44'], 'who no longer counts is not kept');
+  await h.stop();
+});
+
+test('agy: a hand that gave the job is mentioned after another one has helped', async (t) => {
+  const h = await agyAsked(t);
+  h.hand(70);
+  h.hand(43);
+  await h.mentioned(70, 'all is well');
+  assert.deepEqual(await h.mentioned(43, 'FAILS-32603'), [43, 70]);
+  await h.stop();
+});
+
+test('agy: who wrote is known after a restart', async (t) => {
+  const h = await agyAsked(t);
+  await h.mentioned(9, 'all is well');
+  await h.restart();
+  assert.deepEqual(await h.mentioned(43, 'FAILS-32603'), [9, 43]);
+  await h.stop();
+});
+
+test('agy: what an internal error is about comes from its data, as far as it is plain words; a limit or a missing login is named as such', () => {
+  const failure = (said: string, data?: unknown) => {
+    const { reason, limit, login } = agyFailure(new AcpError('session/prompt', -32603, said, data));
+    return [reason, limit ? 'limit' : login ? 'login' : ''];
+  };
+  for (const data of ['Bad gateway', { details: 'Bad gateway' }, { detail: '\n Bad gateway\nat x' }, { message: 'Bad gateway' }, { error: { code: 502, message: 'Bad gateway' } }]) {
+    assert.deepEqual(failure('Internal error', data), ['Internal error: Bad gateway', '']);
+  }
+  for (const data of [undefined, null, 7, '', ' ', [], {}, { details: { a: 1 } }]) assert.deepEqual(failure('Internal error', data), ['Internal error', '']);
+  assert.deepEqual(failure('Internal error', { details: 'rejected token ya29.a0AfH6SMBx' }), ['Internal error: rejected token…', '']);
+  assert.deepEqual(failure('Internal error', '{"key":"AIzaSyD"}'), ['Internal error…', '']);
+  assert.deepEqual(failure('Overloaded', { details: 'more of it' }), ['Overloaded', ''], 'it says something itself');
+  assert.deepEqual(failure('Quota exceeded'), ['Quota exceeded', 'limit']);
+  assert.deepEqual(failure('Internal error', { details: 'Not logged in' }), ['Internal error: Not logged in', 'login']);
+  assert.deepEqual(failure('Please log in first'), ['Please log in first', 'login']);
+  assert.deepEqual(failure('cannot write the log in time'), ['cannot write the log in time', '']);
 });
