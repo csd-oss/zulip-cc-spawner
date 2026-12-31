@@ -303,7 +303,12 @@ for (const mode of ['absent', 'command', 'environment', 'cwd', 'zombie', 'other-
   });
   if (mode === 'unreadable' || mode === 'ownership-changed') { evaluate(); assert.equal(JSON.parse(stdout).error, 'unreadable-process'); }
   else if (mode === 'unreadable-with-live-match') { evaluate(); assert.equal(JSON.parse(stdout).running, true); }
-  else { evaluate(); assert.equal(stdout, ['command', 'environment', 'cwd', 'unreadable-with-live-match'].includes(mode) ? 'true' : 'false'); }
+  else if (mode === 'command' || mode === 'environment' || mode === 'cwd') {
+    evaluate();
+    const found = { command: 'cmdline', environment: 'environ', cwd: 'cwd' }[mode];
+    assert.deepEqual(JSON.parse(stdout), { running: true, blockers: [{ pid: 123, found: [found] }], leftovers: [], ambiguous: 0, unreadable: 0, diagnostics: [] });
+  }
+  else { evaluate(); assert.equal(stdout, 'false'); }
   assert.equal(stdout.includes('secret'), false);
 });
 
@@ -777,7 +782,7 @@ test('pthread_exit leader cannot hide a live worker or permit deletion', { timeo
     f.unchanged(e, before);
     for (const command of ['delete scout', 'delete scout confirm']) {
       const result = await f.run(command);
-      assert.match(result.content, /Cannot delete: hand must be STOPPED.*nothing was changed/);
+      assert.match(result.content, new RegExp(`Cannot delete: hand must be STOPPED.*still running: process ${pid} \\(the hand is in its working directory\\); nothing was changed`));
       f.unchanged(e, before);
       assert.equal(readlinkSync(task + '/cwd'), e.handDir);
       assert.match(readFileSync(task + '/stat', 'utf8').split(') ')[1], /^S /);

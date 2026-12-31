@@ -220,7 +220,7 @@ export const HAND_PROCESSES_JS = String.raw`
 const fs = require('node:fs'), path = require('node:path');
 const errno = e => ['EACCES','EPERM','ENOENT','ESRCH','EIO','ENOTDIR','EMFILE','ENFILE','EINVAL','ENOSYS','EOVERFLOW','ELOOP','ENXIO','ENOMEM','EBADF','EBUSY'].includes(e?.code) ? e.code : 'unexpected';
 const gone = e => e.code === 'ENOENT' || e.code === 'ESRCH';
-const diagnostics = [];
+const diagnostics = [], blockers = [], leftovers = [];
 let running = false, ambiguous = 0, stage = 'setup';
 try {
 const entries = JSON.parse(process.argv[1]), panes = JSON.parse(process.argv[2] || '[]');
@@ -234,7 +234,75 @@ function stat(pid) {
   const fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
   const ppid = Number(fields[1]), start = fields[19];
   if (!Number.isSafeInteger(ppid) || !/^\d+$/.test(start)) throw Error('stat-format');
-  return {ppid, start};
+  return {ppid, start, state: fields[0], comm: raw.slice(raw.indexOf('(') + 1, raw.lastIndexOf(')'))};
+}
+const dead = st => ['Z', 'X', 'x'].includes(st.state);
+const tids = pid => fs.readdirSync('/proc/' + pid + '/task').filter(tid => /^\d+$/.test(tid));
+// A dead leader proves nothing: its threads can live on. Every task must be
+// dead, and a second listing must show none that was not seen dead (a thread
+// can start another one and end between the reads).
+function ended(pid, first) {
+  try {
+    if (!first || !dead(first)) return false;
+    const seen = new Set();
+    for (const tid of tids(pid)) {
+      try { if (!dead(stat(pid + '/task/' + tid))) return false; seen.add(tid); }
+      catch(e) { if (!gone(e)) throw e; }
+    }
+    if (!seen.has(pid) || !tids(pid).every(tid => seen.has(tid))) return false;
+    const again = stat(pid);
+    return again.start === first.start && dead(again);
+  } catch { return false; } // Not proven: the ordinary checks decide.
+}
+// The process with which rootless podman keeps its user namespace open. It
+// stays when the last container is gone, with the environment of whoever
+// started it. It is left over if it runs the installed program, has no child
+// and is alone in its user namespace. Processes of every uid count, the
+// scanner too.
+const isPause = (st, args) => st?.comm === 'catatonit' && args?.join('\0') === 'catatonit\0-P\0';
+// Where podman and the distributions install it. A name or a root owner is not
+// enough: in a mount namespace a user can bind any file of root to any path.
+const pausePrograms = ['/usr/bin', '/usr/local/bin', '/usr/libexec/podman', '/usr/lib/podman',
+  '/usr/local/libexec/podman', '/usr/local/lib/podman', '/usr/libexec/catatonit'].map(d => d + '/catatonit');
+function pauseProgram(pid) {
+  const exe = '/proc/' + pid + '/exe', link = fs.readlinkSync(exe);
+  if (!pausePrograms.includes(link)) throw Error('program');
+  const [runs, installed] = [exe, link].map(p => fs.statSync(p, {bigint: true}));
+  if (!runs.isFile() || runs.uid !== 0n || runs.mode & 0o22n ||
+      runs.dev !== installed.dev || runs.ino !== installed.ino) throw Error('program');
+  return [link, runs.dev, runs.ino].join();
+}
+// With hidepid, processes of others are missing from /proc without an error.
+function wholeProc() {
+  const mounts = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(l => l.split(' ')[4] === '/proc');
+  return mounts.length > 0 && !mounts.some(l => /\b(hidepid|subset)=/.test(l));
+}
+function lonePause(pid, first) {
+  try {
+    if (!wholeProc()) return false;
+    const base = '/proc/' + pid, program = pauseProgram(pid);
+    const ns = fs.readlinkSync(base + '/ns/user'), map = fs.readFileSync(base + '/uid_map', 'utf8');
+    for (const other of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p) && p !== pid)) {
+      try {
+        if (stat(other).ppid === +pid) return false;
+        let theirs;
+        try { theirs = fs.readlinkSync('/proc/' + other + '/ns/user'); }
+        catch(e) {
+          if (gone(e)) throw e;
+          // Other users' links are hidden, but uid_map is not: processes of
+          // one user namespace show the same map.
+          if (fs.readFileSync('/proc/' + other + '/uid_map', 'utf8') === map) return false;
+        }
+        if (theirs === ns) return false;
+      } catch(e) {
+        if (!gone(e)) return false;
+        try { fs.statSync('/proc/' + other); return false; }
+        catch(e) { if (!gone(e)) return false; }
+      }
+    }
+    return stat(pid).start === first.start && fs.readlinkSync(base + '/ns/user') === ns &&
+      fs.readFileSync(base + '/uid_map', 'utf8') === map && pauseProgram(pid) === program;
+  } catch { return false; }
 }
 function otherPane(pid) {
   // Diagnostic context only: panes can move between sessions and their PIDs
@@ -283,12 +351,15 @@ for (const pid of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p) && +p !== 
     catch(e) { failures.push({e, stage: field}); }
   };
   const before = read('stat', () => stat(pid));
+  if (ended(pid, before)) continue;
+  const found = new Set();
   const args = read('cmdline', () => fs.readFileSync(base + '/cmdline', 'utf8').split('\0'));
-  if (args?.some(a => sessions.includes(a) || mentions(a))) running = true;
+  if (args?.some(a => sessions.includes(a) || mentions(a))) found.add('cmdline');
   function inspect(target) {
     const env = read('environ', () => fs.readFileSync(target + '/environ', 'utf8').split('\0'));
     const cwd = read('cwd', () => fs.readlinkSync(target + '/cwd').replace(/ \(deleted\)$/, ''));
-    if (env?.some(mentions) || cwd !== undefined && (mentions(cwd) || exactCwds.includes(cwd))) running = true;
+    if (env?.some(mentions)) found.add('environ');
+    if (cwd !== undefined && (mentions(cwd) || exactCwds.includes(cwd))) found.add('cwd');
   }
   inspect(base);
   const tasks = read('task-list', () => fs.readdirSync(base + '/task'));
@@ -306,8 +377,16 @@ for (const pid of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p) && +p !== 
     const after = read('stat', () => stat(pid));
     if (before && after && before.start !== after.start) failures.push({e: {}, stage: 'stat'});
   }
+  if (found.size) {
+    const pause = isPause(before, args);
+    if (pause && !disappeared && !failures.length && lonePause(pid, before)) leftovers.push(+pid);
+    else {
+      running = true;
+      blockers.push({pid: +pid, found: [...found], ...(pause ? {pause} : {})});
+    }
+  }
   // Permission evidence is sticky, even if subsequent fields or the directory
-  // disappear. Do not reclassify a denied process by name, state or new owner.
+  // disappear. Do not reclassify a denied process by name or new owner.
   const denied = failures.find(({e}) => e.code === 'EACCES' || e.code === 'EPERM');
   if (failures.length && (!disappeared || denied)) {
     const failure = denied || failures[0];
@@ -316,7 +395,7 @@ for (const pid of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p) && +p !== 
     ambiguous++;
   }
 }
-if (diagnostics.length) console.log(JSON.stringify({running, error: !running && ambiguous ? 'unreadable-process' : undefined, ambiguous, unreadable: diagnostics.length, diagnostics}));
+if (diagnostics.length || blockers.length || leftovers.length) console.log(JSON.stringify({running, blockers, leftovers, error: !running && ambiguous ? 'unreadable-process' : undefined, ambiguous, unreadable: diagnostics.length, diagnostics}));
 else console.log(JSON.stringify(running));
 } catch(e) {
   console.log(JSON.stringify({error: 'helper-error', errno: errno(e), stage, unreadable: diagnostics.length, diagnostics}));
@@ -339,10 +418,23 @@ async function helperExec<T>(exec: () => Promise<T>, stage = 'process'): Promise
   }
 }
 
-/** Reuse tmux's fail-closed absence check, then look for surviving processes. */
+/** What keeps a hand from being stopped, or what it left over; fit for Zulip. */
+export interface HandLiveness { stopped: boolean; reason?: string; leftovers: number[] }
+
+const FIELDS: Record<string, string> = { cmdline: 'command line', environ: 'environment', cwd: 'working directory' };
+const STAGES = ['stat', 'cmdline', 'environ', 'cwd', 'task-list', 'owner'];
+const pids = (value: unknown): number[] => Array.isArray(value) ? value.filter(p => Number.isSafeInteger(p) && p > 0) : [];
+/** The first few of a list; one refusal need not name every process. */
+const few = (items: string[]): string => items.slice(0, 5).join(', ') + (items.length > 5 ? ` and ${items.length - 5} more` : '');
+
 export async function handStopped(host: AgentHost, tmux: Tmux, cfg: SpawnerConfig, entries: readonly BotEntry[]): Promise<boolean> {
-  if (entries.some(e => ['alive', 'provisioning', 'cleanup'].includes(e.status))) return false;
-  if (await helperExec(() => tmux.hasSession(entries[0].tmuxSession), 'tmux')) return false;
+  return (await handLiveness(host, tmux, cfg, entries)).stopped;
+}
+
+/** Reuse tmux's fail-closed absence check, then look for surviving processes. */
+export async function handLiveness(host: AgentHost, tmux: Tmux, cfg: SpawnerConfig, entries: readonly BotEntry[]): Promise<HandLiveness> {
+  if (entries.some(e => ['alive', 'provisioning', 'cleanup'].includes(e.status))) return { stopped: false, leftovers: [] };
+  if (await helperExec(() => tmux.hasSession(entries[0].tmuxSession), 'tmux')) return { stopped: false, leftovers: [] };
   const fail = (cause: string): never => { console.warn('[liveness] ' + cause); throw new ProcessLivenessError(`process liveness check failed (${cause})`); };
   // Pane enumeration is optional diagnostic context, never deletion evidence.
   const paneRoots = () => helperExec(() => tmux.otherPaneRoots(entries.map(e => e.tmuxSession))).catch(() => {
@@ -354,12 +446,20 @@ export async function handStopped(host: AgentHost, tmux: Tmux, cfg: SpawnerConfi
     JSON.stringify(entries.map(({ handDir, workDir, sessionId }) => ({ handDir, workDir, implicitWorkDir: workDir ? undefined : cfg.projectDir, sessionId }))), JSON.stringify(panes)]));
   let result;
   try { result = JSON.parse(stdout); } catch { return fail('invalid-response'); }
-  if (typeof result === 'boolean') return !result;
+  if (typeof result === 'boolean') return { stopped: !result, leftovers: [] };
   if (!result || !Array.isArray(result.diagnostics)) return fail('invalid-response');
   // Only the helper's explicitly projected fields are emitted; never stderr,
   // Error.message, cmdline, environment, cwd or raw cgroup/status contents.
   console.warn('[liveness] ' + JSON.stringify(result));
-  if (result.error) return fail(`${result.error}; ${result.errno ?? [...new Set(result.diagnostics.map((d: {errno: string}) => d.errno))].join('/')}; ${result.stage ?? 'process-scan'}; unreadable=${result.unreadable}`);
+  const unreadable = result.diagnostics.flatMap((d: {pid: unknown; stage: string}) =>
+    pids([d.pid]).map(pid => `process ${pid}: ${STAGES.includes(d.stage) ? d.stage : 'unknown field'}`));
+  if (result.error) return fail(`${result.error}; ${result.errno ?? [...new Set(result.diagnostics.map((d: {errno: string}) => d.errno))].join('/')}; ${result.stage ?? 'process-scan'}; unreadable=${result.unreadable}${unreadable.length ? `; ${few(unreadable)}` : ''}`);
   if (typeof result.running !== 'boolean') return fail('invalid-response');
-  return !result.running;
+  // Never the process's own name or paths: a pid and where the hand was found.
+  const blockers = (Array.isArray(result.blockers) ? result.blockers : []).flatMap((b: {pid?: unknown; found?: unknown; pause?: unknown} | null) =>
+    pids([b?.pid]).map(pid => {
+      const where = (Array.isArray(b!.found) ? b!.found : []).flatMap(f => Object.hasOwn(FIELDS, f) ? [FIELDS[f]] : []);
+      return `process ${pid} (${b!.pause ? 'possible podman pause process, not proven unused' : `the hand is in its ${where.join(' and ') || 'data'}`})`;
+    }));
+  return { stopped: !result.running, leftovers: pids(result.leftovers), ...(blockers.length ? { reason: `still running: ${few(blockers)}` } : {}) };
 }
