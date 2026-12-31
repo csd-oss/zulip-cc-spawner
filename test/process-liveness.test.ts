@@ -111,7 +111,7 @@ test('unavailable pane evidence does not exclude an ambiguous process', async ()
     assert.equal(args[3], '[]');
     return {stdout: JSON.stringify(snapshot({related: true}))};
   }} as unknown as AgentHost;
-  await assert.rejects(handStopped(host, unavailable, cfg, entries), /unreadable-process.*EACCES.*unreadable=1/);
+  await assert.rejects(handStopped(host, unavailable, cfg, entries), /unreadable-process.*EACCES.*unreadable=1; process 20: environ\)/);
 });
 
 test('unavailable proc root returns a structured cause, not a thrown path', () => {
@@ -163,7 +163,7 @@ for (const mode of ['field-missing', 'task-missing', 'task-list-denied', 'task-d
     });
     const result = JSON.parse(output);
     if (mode === 'gone' || mode === 'readable') assert.equal(result, false);
-    else if (mode === 'task-marker') assert.equal(result, true);
+    else if (mode === 'task-marker') assert.deepEqual(result.blockers, [{pid: 20, found: ['cwd']}]);
     else {
       assert.equal(result.error, 'unreadable-process');
       assert.equal(result.ambiguous, 1);

@@ -18,7 +18,7 @@ import { isPlausibleMessageTime } from './activity-time.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { prepareWorkDir } from './workdir.js';
-import { ProcessLivenessError, deletionPaths, handStopped, type CheckedDeletionPath, type DeletionPath } from './delete-hand.js';
+import { ProcessLivenessError, deletionPaths, handLiveness, handStopped, type CheckedDeletionPath, type DeletionPath } from './delete-hand.js';
 import { handIdentityName, handName, harnessFor, isHandTarget, modelDisplayName } from './names.js';
 import { usageSummary, type AgyRuntime } from './agy.js';
 import { isAllowed, type GroupCheck, type Invoker, type Where } from './auth.js';
@@ -853,7 +853,8 @@ ${rawPreview}`;
       const checked = await deletionPaths(host, cfg, plan, false, references);
       if (checked.error) return `Cannot delete: ${checked.error}; nothing was changed.
 ${rawPreview}`;
-      if (!(await handStopped(host, tmux, cfg, history))) return 'Cannot delete: hand must be STOPPED (no live tmux session or running process); nothing was changed.';
+      let live = await handLiveness(host, tmux, cfg, history);
+      if (!live.stopped) return `Cannot delete: hand must be STOPPED (no live tmux session or running process)${live.reason ? `; ${live.reason}` : ''}; nothing was changed.`;
       const bots = [...new Set(history.filter(e => (forceLegacy || e.botCreatedBySpawner === true) && Number.isSafeInteger(e.botUserId) && e.botUserId > 0).map(e => e.botUserId))];
       // Never deactivate an identity referenced by another hand.
       if (registry.all().some(e => e.tmuxSession !== entry.tmuxSession && bots.includes(e.botUserId))) {
@@ -865,6 +866,7 @@ ${rawPreview}`;
         ...paths.map(p => `* ${p.kind}: ${JSON.stringify(p.path)}${p.exists ? p.kept ? ' (kept: not created by this hand)' : p.recursive ? ' (remove directory and contents)' : ' (remove empty directory only)' : ' (already absent; nothing to remove)'}.`),
         ...(!history.every(e => e.workDir) ? [`* workDir: ${JSON.stringify(cfg.projectDir)} (not recorded; legacy projectDir is kept).`] : []),
         bots.length ? `* Bot deactivation: ${bots.map(id => `user ${id}`).join(', ')} (${forceLegacy ? 'explicit legacy override' : 'recorded as spawner-created'}).` : '* Bot deactivation: none (no recorded spawner-created bot; existing bot kept).',
+        ...live.leftovers.map(pid => `* Left over, not ended: process ${pid}, a podman pause process (\`catatonit -P\`) that this hand started; no container was found that uses it.`),
       ].join('\n');
       const preview = previewFor(checked.paths!);
       if (forceLegacy) {
@@ -887,7 +889,8 @@ Nothing changed. Confirm within 5 minutes with \`delete ${registry.commandTarget
 
       // Revalidate immediately before deletion; keep the registry on filesystem
       // failure so a partial cleanup can be retried. Bot failure is non-fatal.
-      if (!(await handStopped(host, tmux, cfg, history))) return 'Cannot delete: hand is no longer stopped; nothing was changed.';
+      live = await handLiveness(host, tmux, cfg, history);
+      if (!live.stopped) return `Cannot delete: hand is no longer stopped${live.reason ? `; ${live.reason}` : ''}; nothing was changed.`;
       const cleanup = await deletionPaths(host, cfg, forceLegacy ? checked.paths! : plan, true, references);
       for (const path of cleanup.removed) log(`delete ${entry.tmuxSession}: removed directory ${JSON.stringify(path)}`);
       if (cleanup.error) return `Deletion incomplete: ${cleanup.error}. Registry kept for retry; ${cleanup.removed.length} directory/directories removed.`;

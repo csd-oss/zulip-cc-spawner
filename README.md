@@ -76,19 +76,48 @@ unavailable liveness information fails closed. For every enumerated same-uid thr
 (other than the scanning helper itself), the scanner reads leader cmdline,
 environ and cwd, lists /proc/<pid>/task, and reads every task's environ and cwd.
 A matching marker blocks deletion; any unreadable field or unlistable task
-directory remains ambiguous and blocks deletion. Empty argv and zombie state
-are not exemptions. Missing fields alone never prove disappearance: only a
+directory remains ambiguous and blocks deletion. Empty argv is not an exemption,
+nor is a dead leader by itself. Missing fields alone never prove disappearance: only a
 stat of the /proc/<pid> directory reporting ENOENT/ESRCH does. Start times are
 rechecked to detect PID reuse. Earlier EACCES/EPERM evidence remains ambiguous
 even if later reads report disappearance. Diagnostics identify the PID. There is no
 user-manager or `(sd-pam)` exemption: even a genuine non-dumpable PAM helper
 is ambiguous. Process names and cgroups cannot establish safe exclusion.
 
-A nondumpable zombie of the agents uid can therefore block deletion until it
-is reaped. The operator must find its parent (for example, inspect PPid in
-/proc/<pid>/status) and have that parent reap it; repair or restart the parent
-under the site's operational policy if it is not collecting children. Do not
-bypass the check based on a zombie state: a dead leader can have live workers.
+Two kinds of process that outlive a hand without working for it do not block:
+
+- **A process whose every thread has ended** (state Z or X). A dead leader can
+  have live threads, so all tasks must be dead, a second listing must show no
+  other one, and the start time must be the same before and after. Otherwise the
+  rules above apply.
+- **A lone podman pause process.** Rootless podman leaves `catatonit -P` behind
+  when its last container is gone, with the environment of the hand that started
+  it. It is lone only if its name is `catatonit` with exactly the argument `-P`,
+  it runs the installed program, it has no child, and no other process, of any
+  uid, is in its user namespace. Where the namespace link of another process is
+  hidden, its `uid_map` must differ from that of the pause process. Anything
+  that cannot be read, or a container that still runs in that namespace, blocks.
+  The preview and the reply of `delete` name it as left over; it is not ended.
+
+The name `catatonit` proves nothing: a hand can give it to any program. So
+`/proc/<pid>/exe` must point to one of the usual places of the installed file
+(such as `/usr/bin/catatonit`) and be that same file by device and inode, a
+regular file of root that group and others cannot write, before and after the
+check. The path and the owner alone are not enough, because a user can bind any
+file of root to any path in a mount namespace. A catatonit installed elsewhere,
+or replaced by an update while the old one runs, blocks. This proves the file,
+not what a debugger did to the running process.
+
+If `/proc` is mounted with `hidepid` or `subset`, processes of other users can be
+missing without an error, so a pause process always blocks there.
+
+"No container was found that uses it" is not "no container uses it": a container
+in a user namespace nested in that of the pause process, with nothing of podman
+left beside it, is not seen. The cgroup does not help: a pause process can stay
+in that of the service or session that started it, among many unrelated ones.
+
+`list stopped` uses the same check, so it shows a hand exactly when nothing
+running blocks its deletion. Closing idle hands does not use it.
 
 Another tmux session's pane ancestry is **diagnostic only**, not an exclusion:
 panes can move and descendants can retain a hand's working directory. There is
@@ -101,7 +130,9 @@ Processes whose `/proc/<pid>` directory is owned by another uid remain ignored
 (the existing ownership rule); root-owned files inside a same-uid process do not
 qualify for that rule.
 
-Failures now give Zulip a short cause (`exec ENOENT`, numeric exit code with a
+A refusal names the processes by PID with the reason: which data of theirs holds
+the hand (command line, environment, working directory), or which field could not
+be read. Failures give Zulip a short cause (`exec ENOENT`, numeric exit code with a
 stderr class, `unreadable-process`, `helper-error` with errno/stage, or invalid
 response). The spawner's `[liveness]` log records unreadable counts, PID, errno,
 read stage, ancestry classification, numeric Uid/Gid, NSpid depth, and Dumpable
